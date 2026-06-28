@@ -27,8 +27,11 @@ export interface ProjectConfig {
   sites: SiteConfig[];
 }
 
+export type RunMode = "manual" | "auto";
+
 export interface SiteSelection {
   listOnly: boolean;
+  mode: RunMode;
   sites: SiteConfig[];
 }
 
@@ -54,25 +57,6 @@ function loadDotEnv(): void {
   if (existsSync(envFile)) {
     process.loadEnvFile(envFile);
   }
-}
-
-function parseBoolean(
-  name: string,
-  value: string | undefined,
-  defaultValue: boolean,
-): boolean {
-  if (value === undefined || value.trim() === "") {
-    return defaultValue;
-  }
-
-  const normalized = value.trim().toLowerCase();
-  if (["1", "true", "yes", "on"].includes(normalized)) {
-    return true;
-  }
-  if (["0", "false", "no", "off"].includes(normalized)) {
-    return false;
-  }
-  throw new Error(`${name} 必须是 true/false、1/0、yes/no 或 on/off。`);
 }
 
 function parsePositiveInteger(
@@ -174,7 +158,6 @@ function loadSites(sitesFile: string): SiteConfig[] {
 
 export function loadConfig(): ProjectConfig {
   loadDotEnv();
-  const headless = parseBoolean("HEADLESS", process.env.HEADLESS, false);
   const userDataDir = resolveProjectPath(
     process.env.USER_DATA_DIR,
     "user-data",
@@ -188,12 +171,8 @@ export function loadConfig(): ProjectConfig {
       userDataDir,
       cookiesFile: resolveProjectPath(process.env.COOKIES_FILE, "cookies.txt"),
       cookieStateFile: path.join(userDataDir, ".newapi-cookie-imports.json"),
-      headless,
-      keepBrowserOpen: parseBoolean(
-        "KEEP_BROWSER_OPEN",
-        process.env.KEEP_BROWSER_OPEN,
-        !headless,
-      ),
+      headless: false,
+      keepBrowserOpen: true,
       navigationTimeoutMs: parsePositiveInteger(
         "NAVIGATION_TIMEOUT_MS",
         process.env.NAVIGATION_TIMEOUT_MS,
@@ -210,6 +189,8 @@ export function selectSites(
 ): SiteSelection {
   let listOnly = false;
   let selectAll = false;
+  let mode: RunMode = "manual";
+  let modeSpecified = false;
   const requestedIds: string[] = [];
 
   for (let index = 0; index < args.length; index += 1) {
@@ -221,6 +202,17 @@ export function selectSites(
       listOnly = true;
     } else if (argument === "--all") {
       selectAll = true;
+    } else if (argument === "--mode") {
+      const requestedMode = args[index + 1];
+      if (requestedMode !== "manual" && requestedMode !== "auto") {
+        throw new Error("--mode 后必须提供 manual 或 auto。");
+      }
+      if (modeSpecified) {
+        throw new Error("--mode 只能指定一次。");
+      }
+      mode = requestedMode;
+      modeSpecified = true;
+      index += 1;
     } else if (argument === "--site") {
       const id = args[index + 1];
       if (!id || id.startsWith("--")) {
@@ -237,14 +229,14 @@ export function selectSites(
     throw new Error("--all 与 --site 不能同时使用。");
   }
   if (listOnly) {
-    return { listOnly: true, sites: [] };
+    return { listOnly: true, mode, sites: [] };
   }
   if (selectAll || requestedIds.length === 0) {
     const enabledSites = sites.filter((site) => site.enabled);
     if (enabledSites.length === 0) {
       throw new Error("没有启用的站点。");
     }
-    return { listOnly: false, sites: enabledSites };
+    return { listOnly: false, mode, sites: enabledSites };
   }
 
   const selectedSites = requestedIds.map((id) => {
@@ -254,5 +246,16 @@ export function selectSites(
     }
     return site;
   });
-  return { listOnly: false, sites: selectedSites };
+  return { listOnly: false, mode, sites: selectedSites };
+}
+
+export function applyRunMode(
+  runtime: RuntimeConfig,
+  mode: RunMode,
+): RuntimeConfig {
+  return {
+    ...runtime,
+    headless: mode === "auto",
+    keepBrowserOpen: mode === "manual",
+  };
 }

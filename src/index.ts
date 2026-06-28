@@ -4,7 +4,11 @@ import {
   openSitePage,
 } from "./browser.js";
 import { runCheckIn } from "./check-in.js";
-import { loadConfig, selectSites } from "./config.js";
+import {
+  applyRunMode,
+  loadConfig,
+  selectSites,
+} from "./config.js";
 import type { CookieImportResult } from "./cookie-loader.js";
 import { resolveSiteAdapter } from "./sites/index.js";
 
@@ -26,6 +30,7 @@ function formatError(error: unknown): string {
 async function main(): Promise<void> {
   const config = loadConfig();
   const selection = selectSites(config.sites, process.argv.slice(2));
+  const runtime = applyRunMode(config.runtime, selection.mode);
   if (selection.listOnly) {
     for (const site of config.sites) {
       console.log(
@@ -35,12 +40,15 @@ async function main(): Promise<void> {
     return;
   }
 
-  console.log(`[配置] 共用用户目录：${config.runtime.userDataDir}`);
-  console.log(`[配置] 浏览器代理：${config.runtime.proxyServer}`);
+  console.log(
+    `[配置] 运行模式：${selection.mode === "manual" ? "手动（显示并保留浏览器）" : "自动（无头运行后退出）"}`,
+  );
+  console.log(`[配置] 共用用户目录：${runtime.userDataDir}`);
+  console.log(`[配置] 浏览器代理：${runtime.proxyServer}`);
   console.log(`[配置] 本次站点：${selection.sites.map((site) => site.id).join(", ")}`);
 
   const { context, cookieResult } = await launchBrowserContext(
-    config.runtime,
+    runtime,
     config.sites,
   );
   let contextClosed = false;
@@ -66,7 +74,7 @@ async function main(): Promise<void> {
       try {
         const page = await openSitePage(
           context,
-          config.runtime,
+          runtime,
           site,
           adapter,
         );
@@ -75,12 +83,12 @@ async function main(): Promise<void> {
           adapter,
           context,
           page,
-          config.runtime,
+          runtime,
           site,
         );
         console.log(`[${site.id}] ${result.message}`);
 
-        if (config.runtime.keepBrowserOpen) {
+        if (runtime.keepBrowserOpen) {
           keptPages.push(page);
         } else {
           await page.close();
@@ -91,7 +99,7 @@ async function main(): Promise<void> {
       }
     }
 
-    if (config.runtime.keepBrowserOpen && keptPages.length > 0) {
+    if (runtime.keepBrowserOpen && keptPages.length > 0) {
       console.log("[浏览器] 将保持打开；关闭浏览器窗口或按 Ctrl+C 结束程序。");
       await new Promise<void>((resolve) =>
         context.once("close", () => resolve()),

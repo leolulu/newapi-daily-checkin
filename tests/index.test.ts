@@ -6,6 +6,7 @@ import test from "node:test";
 import { chromium } from "playwright";
 import { buildLaunchOptions } from "../src/browser.js";
 import {
+  applyRunMode,
   selectSites,
   type RuntimeConfig,
   type SiteConfig,
@@ -265,9 +266,9 @@ test("浏览器启动参数固定包含本地代理", () => {
 test("站点选择默认运行全部启用站点，也支持按 id 选择", () => {
   const alpha = makeSite("alpha", "alpha.example");
   const beta = { ...makeSite("beta", "beta.example"), enabled: false };
-  assert.deepEqual(selectSites([alpha, beta], []).sites.map((site) => site.id), [
-    "alpha",
-  ]);
+  const defaultSelection = selectSites([alpha, beta], []);
+  assert.equal(defaultSelection.mode, "manual");
+  assert.deepEqual(defaultSelection.sites.map((site) => site.id), ["alpha"]);
   assert.deepEqual(
     selectSites([alpha, beta], ["--site", "beta"]).sites.map((site) => site.id),
     ["beta"],
@@ -277,6 +278,40 @@ test("站点选择默认运行全部启用站点，也支持按 id 选择", () =
       (site) => site.id,
     ),
     ["beta"],
+  );
+});
+
+test("运行模式由 --mode 参数决定，并拒绝无效或重复配置", () => {
+  const site = makeSite("alpha", "alpha.example");
+  const runtime: RuntimeConfig = {
+    proxyServer: "http://127.0.0.1:7890",
+    userDataDir: "user-data",
+    cookiesFile: "cookies.txt",
+    cookieStateFile: "user-data/.cookie-state.json",
+    headless: false,
+    keepBrowserOpen: true,
+    navigationTimeoutMs: 30_000,
+  };
+
+  const automatic = selectSites([site], ["--mode", "auto"]);
+  assert.equal(automatic.mode, "auto");
+  assert.deepEqual(applyRunMode(runtime, automatic.mode), {
+    ...runtime,
+    headless: true,
+    keepBrowserOpen: false,
+  });
+  assert.deepEqual(applyRunMode(runtime, "manual"), {
+    ...runtime,
+    headless: false,
+    keepBrowserOpen: true,
+  });
+  assert.throws(
+    () => selectSites([site], ["--mode", "automatic"]),
+    /manual 或 auto/u,
+  );
+  assert.throws(
+    () => selectSites([site], ["--mode", "auto", "--mode", "manual"]),
+    /只能指定一次/u,
   );
 });
 

@@ -6,6 +6,8 @@
   "description": "基于 Playwright 的 NewAPI 签到项目骨架",
   "scripts": {
     "start": "tsx src/index.ts",
+    "start:manual": "tsx src/index.ts --mode manual",
+    "start:auto": "tsx src/index.ts --mode auto",
     "sites": "tsx src/index.ts --list",
     "build": "tsc",
     "start:prod": "node dist/index.js",
