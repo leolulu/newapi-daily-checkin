@@ -214,7 +214,10 @@ export function selectSites(
 
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
-    if (argument === "--list") {
+    if (argument === "--") {
+      // pnpm run script -- --flag 会把独立的 -- 一并传给部分脚本环境。
+      continue;
+    } else if (argument === "--list") {
       listOnly = true;
     } else if (argument === "--all") {
       selectAll = true;

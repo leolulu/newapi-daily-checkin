@@ -272,6 +272,12 @@ test("站点选择默认运行全部启用站点，也支持按 id 选择", () =
     selectSites([alpha, beta], ["--site", "beta"]).sites.map((site) => site.id),
     ["beta"],
   );
+  assert.deepEqual(
+    selectSites([alpha, beta], ["--", "--site", "beta"]).sites.map(
+      (site) => site.id,
+    ),
+    ["beta"],
+  );
 });
 
 test("NewAPI 适配器与签到决策可由所有实例复用", () => {
