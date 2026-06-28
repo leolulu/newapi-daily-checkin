@@ -4,6 +4,88 @@
 
 项目的目标不是为每个网站复制一套脚本，而是把 NewAPI 的通用行为实现为一个适配器；不同网站只保存实例配置和各自的登录状态。只要网站仍遵循标准 NewAPI 接口，新增网站通常不需要修改源码。
 
+## Quick Start
+
+开始前请准备 Node.js 22 或更高版本、pnpm，并确保本机代理正在监听 `127.0.0.1:7890`。
+
+### 1. 安装依赖并生成本机配置
+
+在项目根目录执行：
+
+```powershell
+pnpm install
+pnpm run browser:install
+Copy-Item .env.example .env
+Copy-Item sites.example.json sites.json
+```
+
+### 2. 配置第一个网站
+
+打开 `sites.json`，填写网站个人设置页地址和页面上显示的用户 ID：
+
+```json
+{
+  "sites": [
+    {
+      "id": "example",
+      "name": "示例站点",
+      "adapter": "newapi",
+      "baseUrl": "https://newapi.example.com/console/personal",
+      "userId": 1234,
+      "enabled": true
+    }
+  ]
+}
+```
+
+`id` 是运行时使用的站点简称；`baseUrl` 通常是浏览器地址栏中的 `/console/personal` 页面地址。
+
+### 3. 提供登录 Cookie
+
+在浏览器中登录该网站，用 Cookie-Editor 等工具导出 Netscape 格式 Cookie，保存到项目根目录并命名为：
+
+```text
+cookies.txt
+```
+
+一次只放一个网站的 Cookie。程序会根据 Cookie domain 自动识别对应站点，并把登录状态保存到共享的 `user-data/`；Cookie 导入成功后，日常运行不需要重复导出。
+
+### 4. 首次运行
+
+先确认站点配置已被识别：
+
+```powershell
+pnpm sites
+```
+
+然后选择运行模式：
+
+```powershell
+# 手动模式：显示浏览器，适合首次观察和排查
+pnpm run start:manual -- --site example
+
+# 自动模式：无头运行并自动退出，适合计划任务
+pnpm run start:auto -- --site example
+```
+
+如果有多个网站，依次替换根目录的 `cookies.txt`，并用对应 `--site <id>` 各运行一次。所有网站仍共用同一个 `user-data/`，不同域名的 Cookie 不会互相覆盖。
+
+### 5. 查看结果
+
+终端会显示每个站点的签到状态和美元奖励，完整记录保存在按北京时间命名的日志中：
+
+```text
+logs/20260628.log
+```
+
+后续无人值守运行全部启用站点，只需执行：
+
+```powershell
+pnpm run start:auto
+```
+
+遇到登录失效时，重新导出该网站的 Netscape Cookie，覆盖根目录的 `cookies.txt` 后再次运行即可。程序只会替换自动识别出的那个站点的 Cookie。
+
 ## 先理解三个核心结论
 
 1. **首次接入不只有地址和用户 ID，还需要一份有效的 `session` Cookie。** Cookie 导入后会保存在共享 `user-data/`，日常运行才不需要重复提供。
@@ -51,6 +133,7 @@ userId ─────────────────→ 生成 New-Api-Use
 │  ├─ browser.ts             共享 Chromium 生命周期和代理
 │  ├─ config.ts              .env、sites.json 和命令行参数校验
 │  ├─ cookie-loader.ts       Cookie 自动识别、定向替换和导入记录
+│  ├─ logger.ts              每日运行日志、错误堆栈和汇总
 │  ├─ netscape-cookies.ts    Netscape Cookie 解析
 │  ├─ index.ts               多站点顺序执行与错误隔离
 │  └─ sites/
@@ -58,6 +141,7 @@ userId ─────────────────→ 生成 New-Api-Use
 │     ├─ index.ts            适配器注册表
 │     └─ types.ts            适配器接口
 ├─ user-data/                所有网站共用的 Chromium 用户目录
+├─ logs/                     按北京时间生成的每日运行日志
 ├─ cookies.txt               唯一的 Cookie 更新入口
 ├─ sites.json                本机真实站点和账号配置
 ├─ sites.example.json        可提交的配置示例
@@ -71,6 +155,7 @@ userId ─────────────────→ 生成 New-Api-Use
 - `sites.json`
 - `cookies.txt`
 - `user-data/`
+- `logs/`
 - `node_modules/`
 - `dist/`
 
@@ -103,8 +188,6 @@ USER_DATA_DIR=./user-data
 COOKIES_FILE=./cookies.txt
 SITES_FILE=./sites.json
 PROXY_SERVER=http://127.0.0.1:7890
-HEADLESS=false
-KEEP_BROWSER_OPEN=true
 NAVIGATION_TIMEOUT_MS=30000
 ```
 
@@ -114,9 +197,9 @@ NAVIGATION_TIMEOUT_MS=30000
 | `COOKIES_FILE` | `./cookies.txt` | 唯一 Cookie 更新入口 |
 | `SITES_FILE` | `./sites.json` | 本机站点注册表 |
 | `PROXY_SERVER` | `http://127.0.0.1:7890` | 浏览器和 API 请求使用的代理 |
-| `HEADLESS` | `false` | `false` 时显示浏览器窗口 |
-| `KEEP_BROWSER_OPEN` | 非无头模式默认 `true` | 运行结束后是否保留成功站点页面 |
 | `NAVIGATION_TIMEOUT_MS` | `30000` | 页面导航超时，单位为毫秒 |
+
+`.env` 只保存相对稳定的路径、代理和超时配置。手动/自动运行模式不再通过 `.env` 控制，而是在每次启动时使用 `--mode` 明确指定。旧版本的 `HEADLESS` 和 `KEEP_BROWSER_OPEN` 已停用，即使旧 `.env` 中仍有这两行也不会生效，可以直接删除。
 
 ## 添加一个标准 NewAPI 网站
 
@@ -216,30 +299,78 @@ user-data/.newapi-cookie-imports.json
 
 ## 运行方式
 
+运行模式由启动参数决定：
+
+| 参数 | 浏览器行为 | 适用场景 |
+| --- | --- | --- |
+| `--mode manual` | 显示浏览器，签到结束后保留成功站点页面，关闭窗口或按 `Ctrl+C` 才结束 | 首次登录、观察运行过程、人工处理问题 |
+| `--mode auto` | 无头运行，处理完全部站点后自动关闭浏览器并退出 | Windows 计划任务、无人值守运行 |
+
+未提供 `--mode` 时默认使用 `manual`。项目也提供了 `start:manual` 和 `start:auto` 两个快捷命令，它们内部仍然通过同一个启动参数切换，不读取 `.env` 中的模式配置。
+
 ```powershell
 # 列出全部站点及启用状态
 pnpm sites
 
-# 运行 sites.json 中所有 enabled=true 的站点
+# 手动模式：以下三条等价，第一条使用默认值
 pnpm start
+pnpm start -- --mode manual
+pnpm run start:manual
 
-# 显式运行全部启用站点
-pnpm start -- --all
+# 自动模式：适合计划任务，运行完成后自行退出
+pnpm start -- --mode auto
+pnpm run start:auto
 
-# 只运行一个站点；显式选择时即使 enabled=false 也可运行
-pnpm start -- --site example
+# 自动模式运行全部启用站点
+pnpm start -- --mode auto --all
 
-# 一次选择多个站点
-pnpm start -- --site site-a --site site-b
+# 自动模式只运行一个站点；显式选择时即使 enabled=false 也可运行
+pnpm start -- --mode auto --site example
+
+# 快捷命令也可继续传递站点参数
+pnpm run start:auto -- --site site-a --site site-b
 
 # 构建后运行
 pnpm run build
-pnpm run start:prod -- --site example
+pnpm run start:prod -- --mode auto --site example
 ```
 
-程序会兼容 pnpm 传入的独立 `--`。也可以使用不带分隔符的简写，例如 `pnpm start --site example`。
+程序会兼容 pnpm 传入的独立 `--`。也可以使用不带分隔符的简写，例如 `pnpm start --mode auto --site example`。`--mode` 只能出现一次，值只能是 `manual` 或 `auto`；拼错或漏写值时程序会直接报错，不会猜测运行模式。
 
-所有站点在同一个持久化 Chromium 上下文中顺序执行，避免多个浏览器进程争用同一个 profile。某个站点失败后，程序会记录错误并继续处理其他站点；只要存在失败，进程最终退出码为 `1`。
+所有站点在同一个持久化 Chromium 上下文中顺序执行，避免多个浏览器进程争用同一个 profile。某个站点失败后，程序会记录错误并继续处理其他站点；只要存在失败或待人工验证的站点，进程最终退出码为 `1`。
+
+## 运行日志
+
+每次执行签到命令时，程序会自动创建 `logs` 目录，并按北京时间的运行开始日期写入日志：
+
+```text
+logs/20260628.log
+```
+
+同一天可以运行多次。程序不会覆盖旧内容，而是追加到当天文件；每次运行都有独立分隔线和随机“运行 ID”，便于从同一个文件中分辨每一轮。`pnpm sites` 只列出配置，不属于签到运行，因此不会生成日志。
+
+每轮日志包含：
+
+- 开始时间、结束时间、运行 ID、耗时和整轮结果；
+- 本次选中的站点、脱敏后的共享用户目录和代理地址；
+- `cookies.txt` 是否缺失、未变化或已导入，以及自动识别出的站点和替换数量；
+- 每个站点的名称、地址、实际页面和标题；
+- 每个站点是签到成功、今日已签到、待人工验证还是失败；
+- 新签到获得的美元额度；今日已签到或未完成时，本次奖励记录为 `$0.00`；
+- 异常消息和堆栈；
+- 最终汇总：站点总数、各状态数量和本轮新增奖励合计。
+
+示例：
+
+```text
+2026-06-28 08:30:00.000 INFO [site-a] 签到结果：成功；奖励=$1.40；签到成功，获得 $1.40。
+2026-06-28 08:30:01.000 INFO [site-b] 签到结果：今日已签到；本次奖励=$0.00；今日已签到，累计签到 6 天。
+2026-06-28 08:30:02.000 INFO [汇总] 站点总数=2，签到成功=1，今日已签到=1，待人工验证=0，失败=0，本次奖励=$1.40
+```
+
+日志文件不会记录 Cookie 值、完整 Cookie 请求头或 `cookies.txt` 正文。项目内的日志文件和用户数据目录只显示 `logs/20260628.log`、`user-data` 这样的相对路径；普通消息和异常堆栈中的项目根目录、用户主目录、Cookie 文件及用户数据目录会分别替换为 `[项目目录]`、`[用户目录]`、`[Cookie 文件]` 和 `[用户数据目录]`。日志仍会包含站点域名和页面地址，因此 `logs/` 已加入 `.gitignore`，向他人发送前仍应按需要检查和脱敏。
+
+如果程序连日志目录都无法创建，会直接在终端报告错误并退出。常见原因是项目目录只读、磁盘空间不足或日志文件被其他程序独占。程序在手动模式下会等浏览器关闭后才写入本轮结束和汇总信息；计划任务应使用 `--mode auto`。
 
 ## 标准签到流程
 
@@ -287,7 +418,10 @@ quota_per_unit = 500000
 | 显示金额和网页不一致 | 网站改变了货币显示规则或兑换率 | 检查 `quota_display_type`、`quota_per_unit`，必要时扩展格式化逻辑 |
 | `ERR_PROXY_CONNECTION_FAILED` 或导航超时 | 7890 代理未启动或无法访问目标站 | 启动代理并执行 `Test-NetConnection 127.0.0.1 -Port 7890` |
 | Chromium 提示 profile 正在使用 | 另一进程正在打开同一 `user-data` | 关闭旧浏览器/脚本进程；不要并行运行两个项目实例 |
-| `pnpm start` 一直不退出 | `KEEP_BROWSER_OPEN=true` 且浏览器窗口仍打开 | 关闭浏览器或按 `Ctrl+C`；自动任务建议使用无头模式并设为 `false` |
+| `pnpm start` 一直不退出 | 未指定模式时默认为 `manual`，浏览器窗口会保持打开 | 关闭浏览器或按 `Ctrl+C`；计划任务改用 `pnpm run start:auto` |
+| `--mode 后必须提供 manual 或 auto` | 模式值漏写或拼写错误 | 手动运行使用 `--mode manual`，计划任务使用 `--mode auto` |
+| 当天日志里出现多轮记录 | 同一天执行了多次，日志采用追加模式 | 根据“运行 ID”和分隔线定位对应的一轮 |
+| `logs` 目录没有生成 | 只执行了 `pnpm sites`，或目录无法写入 | 列表命令不写日志；签到命令失败时检查终端中的文件系统错误 |
 | 新增网站后 Git 没有差异 | 只修改了被忽略的 `sites.json` 和 `user-data` | 这是预期安全行为；需要共享时更新脱敏后的 `sites.example.json` |
 
 ## 什么情况下必须修改源码
