@@ -84,6 +84,9 @@ async function runWithLogging(): Promise<void> {
   try {
     const config = loadConfig();
     const selection = selectSites(config.sites, process.argv.slice(2));
+    if (selection.listOnly) {
+      throw new Error("内部错误：签到命令被识别为站点列表命令。");
+    }
     const runtime = applyRunMode(config.runtime, selection.mode);
     summary.totalSites = selection.sites.length;
     logger.addPathRedaction(runtime.userDataDir, "[用户数据目录]");

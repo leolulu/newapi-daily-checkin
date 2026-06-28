@@ -29,11 +29,9 @@ export interface ProjectConfig {
 
 export type RunMode = "manual" | "auto";
 
-export interface SiteSelection {
-  listOnly: boolean;
-  mode: RunMode;
-  sites: SiteConfig[];
-}
+export type SiteSelection =
+  | { listOnly: true; mode: RunMode | null; sites: [] }
+  | { listOnly: false; mode: RunMode; sites: SiteConfig[] };
 
 interface RawSitesFile {
   sites?: unknown;
@@ -189,8 +187,7 @@ export function selectSites(
 ): SiteSelection {
   let listOnly = false;
   let selectAll = false;
-  let mode: RunMode = "manual";
-  let modeSpecified = false;
+  let mode: RunMode | undefined;
   const requestedIds: string[] = [];
 
   for (let index = 0; index < args.length; index += 1) {
@@ -207,11 +204,10 @@ export function selectSites(
       if (requestedMode !== "manual" && requestedMode !== "auto") {
         throw new Error("--mode 后必须提供 manual 或 auto。");
       }
-      if (modeSpecified) {
+      if (mode !== undefined) {
         throw new Error("--mode 只能指定一次。");
       }
       mode = requestedMode;
-      modeSpecified = true;
       index += 1;
     } else if (argument === "--site") {
       const id = args[index + 1];
@@ -229,7 +225,12 @@ export function selectSites(
     throw new Error("--all 与 --site 不能同时使用。");
   }
   if (listOnly) {
-    return { listOnly: true, mode, sites: [] };
+    return { listOnly: true, mode: mode ?? null, sites: [] };
+  }
+  if (mode === undefined) {
+    throw new Error(
+      "运行签到时必须通过 --mode manual 或 --mode auto 明确指定模式。",
+    );
   }
   if (selectAll || requestedIds.length === 0) {
     const enabledSites = sites.filter((site) => site.enabled);

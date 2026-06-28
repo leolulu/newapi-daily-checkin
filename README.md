@@ -178,7 +178,7 @@ Copy-Item sites.example.json sites.json
 
 ```powershell
 pnpm sites
-pnpm start -- --site example
+pnpm run start:manual -- --site example
 ```
 
 ## 运行配置 `.env`
@@ -231,7 +231,7 @@ NAVIGATION_TIMEOUT_MS=30000
 | `adapter` | 标准 NewAPI 使用 `newapi` |
 | `baseUrl` | 个人设置页完整地址，只支持 HTTP/HTTPS |
 | `userId` | 页面显示的正整数用户 ID |
-| `enabled` | `pnpm start` 是否默认运行该站点 |
+| `enabled` | 运行全部站点时是否包含该站点 |
 
 注意：同一份 `user-data` 不支持同一 origin 下的两个不同账号。配置中出现重复 origin 时，程序会直接拒绝启动。不同域名的多个账号不受影响。
 
@@ -264,7 +264,7 @@ LocalStorage 则按 origin 隔离，例如 `https://site-a.example` 与 `https:/
 3. 运行该站点或全部站点。
 
 ```powershell
-pnpm start -- --site example
+pnpm run start:manual -- --site example
 ```
 
 启动时程序会：
@@ -306,36 +306,34 @@ user-data/.newapi-cookie-imports.json
 | `--mode manual` | 显示浏览器，签到结束后保留成功站点页面，关闭窗口或按 `Ctrl+C` 才结束 | 首次登录、观察运行过程、人工处理问题 |
 | `--mode auto` | 无头运行，处理完全部站点后自动关闭浏览器并退出 | Windows 计划任务、无人值守运行 |
 
-未提供 `--mode` 时默认使用 `manual`。项目也提供了 `start:manual` 和 `start:auto` 两个快捷命令，它们内部仍然通过同一个启动参数切换，不读取 `.env` 中的模式配置。
+所有签到入口都必须明确指定模式，不再提供含糊的 `start` 或默认模式。日常运行使用 `start:manual`、`start:auto`；运行编译产物使用 `start:prod:manual`、`start:prod:auto`。这些脚本内部都会显式传入对应的 `--mode`，不读取 `.env` 中的模式配置。
 
 ```powershell
 # 列出全部站点及启用状态
 pnpm sites
 
-# 手动模式：以下三条等价，第一条使用默认值
-pnpm start
-pnpm start -- --mode manual
+# 手动模式
 pnpm run start:manual
 
 # 自动模式：适合计划任务，运行完成后自行退出
-pnpm start -- --mode auto
 pnpm run start:auto
 
 # 自动模式运行全部启用站点
-pnpm start -- --mode auto --all
+pnpm run start:auto -- --all
 
 # 自动模式只运行一个站点；显式选择时即使 enabled=false 也可运行
-pnpm start -- --mode auto --site example
+pnpm run start:auto -- --site example
 
 # 快捷命令也可继续传递站点参数
 pnpm run start:auto -- --site site-a --site site-b
 
 # 构建后运行
 pnpm run build
-pnpm run start:prod -- --mode auto --site example
+pnpm run start:prod:manual -- --site example
+pnpm run start:prod:auto -- --site example
 ```
 
-程序会兼容 pnpm 传入的独立 `--`。也可以使用不带分隔符的简写，例如 `pnpm start --mode auto --site example`。`--mode` 只能出现一次，值只能是 `manual` 或 `auto`；拼错或漏写值时程序会直接报错，不会猜测运行模式。
+程序会兼容 pnpm 传入的独立 `--`。例如 `pnpm run start:auto -- --site example` 和 `pnpm run start:auto --site example` 都可以使用。四个启动脚本已经内置明确的模式，不要再额外传入 `--mode`；如果绕过 package scripts 直接执行源码或 `dist/index.js`，则必须手动提供 `--mode manual` 或 `--mode auto`，缺少、拼错或重复指定都会直接报错。
 
 所有站点在同一个持久化 Chromium 上下文中顺序执行，避免多个浏览器进程争用同一个 profile。某个站点失败后，程序会记录错误并继续处理其他站点；只要存在失败或待人工验证的站点，进程最终退出码为 `1`。
 
@@ -418,7 +416,7 @@ quota_per_unit = 500000
 | 显示金额和网页不一致 | 网站改变了货币显示规则或兑换率 | 检查 `quota_display_type`、`quota_per_unit`，必要时扩展格式化逻辑 |
 | `ERR_PROXY_CONNECTION_FAILED` 或导航超时 | 7890 代理未启动或无法访问目标站 | 启动代理并执行 `Test-NetConnection 127.0.0.1 -Port 7890` |
 | Chromium 提示 profile 正在使用 | 另一进程正在打开同一 `user-data` | 关闭旧浏览器/脚本进程；不要并行运行两个项目实例 |
-| `pnpm start` 一直不退出 | 未指定模式时默认为 `manual`，浏览器窗口会保持打开 | 关闭浏览器或按 `Ctrl+C`；计划任务改用 `pnpm run start:auto` |
+| `pnpm run start:manual` 一直不退出 | 手动模式会保留浏览器窗口 | 关闭浏览器或按 `Ctrl+C`；计划任务改用 `pnpm run start:auto` |
 | `--mode 后必须提供 manual 或 auto` | 模式值漏写或拼写错误 | 手动运行使用 `--mode manual`，计划任务使用 `--mode auto` |
 | 当天日志里出现多轮记录 | 同一天执行了多次，日志采用追加模式 | 根据“运行 ID”和分隔线定位对应的一轮 |
 | `logs` 目录没有生成 | 只执行了 `pnpm sites`，或目录无法写入 | 列表命令不写日志；签到命令失败时检查终端中的文件系统错误 |

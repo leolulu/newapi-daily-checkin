@@ -269,20 +269,26 @@ test("浏览器启动参数固定包含本地代理", () => {
   });
 });
 
-test("站点选择默认运行全部启用站点，也支持按 id 选择", () => {
+test("显式指定模式后默认运行全部启用站点，也支持按 id 选择", () => {
   const alpha = makeSite("alpha", "alpha.example");
   const beta = { ...makeSite("beta", "beta.example"), enabled: false };
-  const defaultSelection = selectSites([alpha, beta], []);
-  assert.equal(defaultSelection.mode, "manual");
-  assert.deepEqual(defaultSelection.sites.map((site) => site.id), ["alpha"]);
+  const allEnabledSelection = selectSites(
+    [alpha, beta],
+    ["--mode", "manual"],
+  );
+  assert.equal(allEnabledSelection.mode, "manual");
+  assert.deepEqual(allEnabledSelection.sites.map((site) => site.id), ["alpha"]);
   assert.deepEqual(
-    selectSites([alpha, beta], ["--site", "beta"]).sites.map((site) => site.id),
+    selectSites([alpha, beta], ["--mode", "manual", "--site", "beta"]).sites.map(
+      (site) => site.id,
+    ),
     ["beta"],
   );
   assert.deepEqual(
-    selectSites([alpha, beta], ["--", "--site", "beta"]).sites.map(
-      (site) => site.id,
-    ),
+    selectSites(
+      [alpha, beta],
+      ["--", "--mode", "manual", "--site", "beta"],
+    ).sites.map((site) => site.id),
     ["beta"],
   );
 });
@@ -311,6 +317,13 @@ test("运行模式由 --mode 参数决定，并拒绝无效或重复配置", () 
     headless: false,
     keepBrowserOpen: true,
   });
+  const listOnly = selectSites([site], ["--list"]);
+  assert.equal(listOnly.listOnly, true);
+  assert.equal(listOnly.mode, null);
+  assert.throws(
+    () => selectSites([site], []),
+    /必须通过 --mode manual 或 --mode auto/u,
+  );
   assert.throws(
     () => selectSites([site], ["--mode", "automatic"]),
     /manual 或 auto/u,
