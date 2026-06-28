@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.env
+cookies.txt
+sites.json
+
+# 浏览器用户数据中包含登录凭据，不应提交。
+user-data/*
+!user-data/.gitkeep
+
+test-results/
+playwright-report/

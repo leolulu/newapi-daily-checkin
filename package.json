@@ -1,0 +1,27 @@
+{
+  "name": "newapi-check-in",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "基于 Playwright 的 NewAPI 签到项目骨架",
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "sites": "tsx src/index.ts --list",
+    "build": "tsc",
+    "start:prod": "node dist/index.js",
+    "check": "tsc --noEmit",
+    "test": "tsx --test tests/index.test.ts",
+    "browser:install": "playwright install chromium"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "playwright": "^1.61.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.0.1",
+    "tsx": "^4.22.4",
+    "typescript": "^6.0.3"
+  }
+}

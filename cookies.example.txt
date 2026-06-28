@@ -1,0 +1,3 @@
+# Netscape HTTP Cookie File
+# 将本文件复制为 cookies.txt，再替换成目标网站导出的 Cookie。
+#HttpOnly_.example.com	TRUE	/	TRUE	2147483647	session_id	replace-me

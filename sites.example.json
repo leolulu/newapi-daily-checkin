@@ -1,0 +1,12 @@
+{
+  "sites": [
+    {
+      "id": "example",
+      "name": "示例 NewAPI",
+      "adapter": "newapi",
+      "baseUrl": "https://newapi.example.com/console/personal",
+      "userId": 1234,
+      "enabled": true
+    }
+  ]
+}
