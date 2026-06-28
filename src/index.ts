@@ -1,3 +1,5 @@
+import path from "node:path";
+import { homedir } from "node:os";
 import process from "node:process";
 import {
   launchBrowserContext,
@@ -7,9 +9,11 @@ import { runCheckIn } from "./check-in.js";
 import {
   applyRunMode,
   loadConfig,
+  projectRoot,
   selectSites,
 } from "./config.js";
 import type { CookieImportResult } from "./cookie-loader.js";
+import { RunLogger, type RunSummary } from "./logger.js";
 import { resolveSiteAdapter } from "./sites/index.js";
 
 function describeCookieResult(result: CookieImportResult): string {
@@ -27,91 +31,193 @@ function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function main(): Promise<void> {
+function describeProjectPath(value: string): string {
+  const relative = path.relative(projectRoot, value);
+  if (relative === "") {
+    return ".";
+  }
+  if (
+    relative === ".." ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative)
+  ) {
+    return "[项目外目录]";
+  }
+  return relative.split(path.sep).join("/");
+}
+
+function createEmptySummary(): RunSummary {
+  return {
+    totalSites: 0,
+    checkedIn: 0,
+    alreadyCheckedIn: 0,
+    captchaRequired: 0,
+    failed: 0,
+    totalRewardUsd: 0,
+  };
+}
+
+function listSites(): void {
   const config = loadConfig();
   const selection = selectSites(config.sites, process.argv.slice(2));
-  const runtime = applyRunMode(config.runtime, selection.mode);
-  if (selection.listOnly) {
-    for (const site of config.sites) {
-      console.log(
-        `${site.id}\t${site.enabled ? "启用" : "停用"}\t${site.name}\t${site.baseUrl.hostname}`,
-      );
-    }
-    return;
+  if (!selection.listOnly) {
+    throw new Error("内部错误：站点列表命令未被正确识别。");
   }
+  for (const site of config.sites) {
+    console.log(
+      `${site.id}\t${site.enabled ? "启用" : "停用"}\t${site.name}\t${site.baseUrl.hostname}`,
+    );
+  }
+}
 
-  console.log(
-    `[配置] 运行模式：${selection.mode === "manual" ? "手动（显示并保留浏览器）" : "自动（无头运行后退出）"}`,
-  );
-  console.log(`[配置] 共用用户目录：${runtime.userDataDir}`);
-  console.log(`[配置] 浏览器代理：${runtime.proxyServer}`);
-  console.log(`[配置] 本次站点：${selection.sites.map((site) => site.id).join(", ")}`);
-
-  const { context, cookieResult } = await launchBrowserContext(
-    runtime,
-    config.sites,
-  );
-  let contextClosed = false;
-  context.once("close", () => {
-    contextClosed = true;
+async function runWithLogging(): Promise<void> {
+  const logger = await RunLogger.create({
+    logsDir: path.join(projectRoot, "logs"),
+    pathRedactions: [
+      { path: projectRoot, replacement: "[项目目录]" },
+      { path: homedir(), replacement: "[用户目录]" },
+    ],
   });
-  const closeContext = async (): Promise<void> => {
-    if (!contextClosed) {
-      await context.close();
-    }
-  };
-  process.once("SIGINT", () => void closeContext());
-  process.once("SIGTERM", () => void closeContext());
-
-  console.log(`[Cookie] ${describeCookieResult(cookieResult)}`);
-  const keptPages = [];
-  let failureCount = 0;
+  const summary = createEmptySummary();
+  let runFailed = false;
 
   try {
-    for (const site of selection.sites) {
-      const adapter = resolveSiteAdapter(site);
-      console.log(`[${site.id}] 开始处理：${site.name}`);
-      try {
-        const page = await openSitePage(
-          context,
-          runtime,
-          site,
-          adapter,
-        );
-        console.log(`[${site.id}] 页面：${page.url()}（${await page.title()}）`);
-        const result = await runCheckIn(
-          adapter,
-          context,
-          page,
-          runtime,
-          site,
-        );
-        console.log(`[${site.id}] ${result.message}`);
+    const config = loadConfig();
+    const selection = selectSites(config.sites, process.argv.slice(2));
+    const runtime = applyRunMode(config.runtime, selection.mode);
+    summary.totalSites = selection.sites.length;
+    logger.addPathRedaction(runtime.userDataDir, "[用户数据目录]");
+    logger.addPathRedaction(runtime.cookiesFile, "[Cookie 文件]");
 
-        if (runtime.keepBrowserOpen) {
-          keptPages.push(page);
-        } else {
-          await page.close();
-        }
-      } catch (error) {
-        failureCount += 1;
-        console.error(`[${site.id}] 失败：${formatError(error)}`);
+    logger.info("日志", `文件：${describeProjectPath(logger.logFile)}`);
+    logger.info(
+      "配置",
+      `运行模式：${selection.mode === "manual" ? "手动（显示并保留浏览器）" : "自动（无头运行后退出）"}`,
+    );
+    logger.info(
+      "配置",
+      `共用用户目录：${describeProjectPath(runtime.userDataDir)}`,
+    );
+    logger.info("配置", `浏览器代理：${runtime.proxyServer}`);
+    logger.info(
+      "配置",
+      `本次站点：${selection.sites.map((site) => site.id).join(", ")}`,
+    );
+
+    const { context, cookieResult } = await launchBrowserContext(
+      runtime,
+      config.sites,
+    );
+    let contextClosed = false;
+    context.once("close", () => {
+      contextClosed = true;
+    });
+    const closeContext = async (): Promise<void> => {
+      if (!contextClosed) {
+        await context.close();
       }
-    }
+    };
+    const closeOnSignal = (): void => void closeContext();
+    process.once("SIGINT", closeOnSignal);
+    process.once("SIGTERM", closeOnSignal);
 
-    if (runtime.keepBrowserOpen && keptPages.length > 0) {
-      console.log("[浏览器] 将保持打开；关闭浏览器窗口或按 Ctrl+C 结束程序。");
-      await new Promise<void>((resolve) =>
-        context.once("close", () => resolve()),
-      );
+    logger.info("Cookie", describeCookieResult(cookieResult));
+    const keptPages: Awaited<ReturnType<typeof openSitePage>>[] = [];
+
+    try {
+      for (const site of selection.sites) {
+        const adapter = resolveSiteAdapter(site);
+        logger.info(
+          site.id,
+          `开始处理：${site.name}；地址=${site.baseUrl.toString()}`,
+        );
+        try {
+          const page = await openSitePage(
+            context,
+            runtime,
+            site,
+            adapter,
+          );
+          logger.info(site.id, `页面：${page.url()}（${await page.title()}）`);
+          const result = await runCheckIn(
+            adapter,
+            context,
+            page,
+            runtime,
+            site,
+          );
+
+          switch (result.status) {
+            case "checked-in":
+              summary.checkedIn += 1;
+              summary.totalRewardUsd += result.rewardUsd ?? 0;
+              logger.info(
+                site.id,
+                `签到结果：成功；奖励=${result.rewardUsd === undefined ? "无法换算" : `$${result.rewardUsd.toFixed(2)}`}；${result.message}`,
+              );
+              break;
+            case "already-checked-in":
+              summary.alreadyCheckedIn += 1;
+              logger.info(
+                site.id,
+                `签到结果：今日已签到；本次奖励=$0.00；${result.message}`,
+              );
+              break;
+            case "captcha-required":
+              summary.captchaRequired += 1;
+              logger.info(
+                site.id,
+                `签到结果：待人工验证；本次奖励=$0.00；${result.message}`,
+              );
+              break;
+          }
+
+          if (runtime.keepBrowserOpen) {
+            keptPages.push(page);
+          } else {
+            await page.close();
+          }
+        } catch (error) {
+          summary.failed += 1;
+          logger.error(site.id, `签到结果：失败；${formatError(error)}`, error);
+        }
+      }
+
+      if (runtime.keepBrowserOpen && keptPages.length > 0) {
+        logger.info(
+          "浏览器",
+          "将保持打开；关闭浏览器窗口或按 Ctrl+C 结束程序。",
+        );
+        await new Promise<void>((resolve) =>
+          context.once("close", () => resolve()),
+        );
+      }
+    } finally {
+      process.removeListener("SIGINT", closeOnSignal);
+      process.removeListener("SIGTERM", closeOnSignal);
+      await closeContext();
     }
-  } finally {
-    await closeContext();
+  } catch (error) {
+    runFailed = true;
+    logger.error("错误", formatError(error), error);
   }
 
-  if (failureCount > 0) {
+  const hasIncompleteSite = summary.failed > 0 || summary.captchaRequired > 0;
+  runFailed ||= hasIncompleteSite;
+  logger.summary(summary);
+  await logger.finish(runFailed ? "failed" : "success");
+
+  if (runFailed) {
     process.exitCode = 1;
   }
+}
+
+async function main(): Promise<void> {
+  if (process.argv.slice(2).includes("--list")) {
+    listSites();
+    return;
+  }
+  await runWithLogging();
 }
 
 main().catch((error: unknown) => {

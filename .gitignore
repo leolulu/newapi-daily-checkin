@@ -3,6 +3,7 @@ dist/
 .env
 cookies.txt
 sites.json
+logs/
 
 # 浏览器用户数据中包含登录凭据，不应提交。
 user-data/*

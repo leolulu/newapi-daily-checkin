@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -16,6 +16,12 @@ import {
   importCookieUpdate,
   type CookieContext,
 } from "../src/cookie-loader.js";
+import {
+  formatLogDate,
+  formatLogTimestamp,
+  formatRunSummary,
+  RunLogger,
+} from "../src/logger.js";
 import {
   cookieDomainMatchesHostname,
   parseNetscapeCookies,
@@ -328,6 +334,73 @@ test("原始额度按各站点 quota_per_unit 换算为美元", () => {
   assert.equal(formatQuotaUsd(2_406_325, 500_000, 6), "$4.812650");
   assert.equal(formatQuotaUsd(100, 100), "$1.00");
   assert.throws(() => formatQuotaUsd(100, 0), /quota_per_unit/u);
+});
+
+test("日志文件名和时间戳固定使用北京时间", () => {
+  const instant = new Date("2026-06-27T16:30:45.123Z");
+  assert.equal(formatLogDate(instant), "20260628");
+  assert.equal(formatLogTimestamp(instant), "2026-06-28 00:30:45.123");
+});
+
+test("日志支持同日追加、结果汇总、错误堆栈和本机路径脱敏", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "newapi-logs-"));
+  const instant = new Date("2026-06-27T16:30:45.123Z");
+  const privateProjectPath = path.join(
+    directory,
+    "Users",
+    "private-user",
+    "private-project",
+  );
+  const summary = {
+    totalSites: 2,
+    checkedIn: 1,
+    alreadyCheckedIn: 0,
+    captchaRequired: 0,
+    failed: 1,
+    totalRewardUsd: 1.4,
+  };
+
+  try {
+    const first = await RunLogger.create({
+      logsDir: directory,
+      now: () => instant,
+      runId: "run-one",
+      echo: false,
+      pathRedactions: [
+        { path: privateProjectPath, replacement: "[项目目录]" },
+      ],
+    });
+    first.info(
+      "alpha",
+      `签到结果：成功；奖励=$1.40；源码=${path.join(privateProjectPath, "src", "index.ts")}`,
+    );
+    const testError = new Error("测试错误");
+    testError.stack = `Error: 测试错误\n    at ${path.join(privateProjectPath, "src", "index.ts")}:1:1`;
+    first.error("beta", "签到结果：失败", testError);
+    first.summary(summary);
+    await first.finish("failed");
+
+    const second = await RunLogger.create({
+      logsDir: directory,
+      now: () => instant,
+      runId: "run-two",
+      echo: false,
+    });
+    second.info("alpha", "今日已签到");
+    await second.finish("success");
+
+    assert.deepEqual(await readdir(directory), ["20260628.log"]);
+    const content = await readFile(path.join(directory, "20260628.log"), "utf8");
+    assert.match(content, /运行 ID=run-one/u);
+    assert.match(content, /运行 ID=run-two/u);
+    assert.match(content, /奖励=\$1\.40/u);
+    assert.match(content, /堆栈：Error: 测试错误/u);
+    assert.ok(content.includes("[项目目录]"));
+    assert.ok(!content.includes(privateProjectPath));
+    assert.ok(content.includes(formatRunSummary(summary)));
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test(
