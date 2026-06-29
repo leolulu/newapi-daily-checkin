@@ -13,11 +13,15 @@
 在项目根目录执行：
 
 ```powershell
+node --version
+pnpm --version
 pnpm install
 pnpm run browser:install
 Copy-Item .env.example .env
 Copy-Item sites.example.json sites.json
 ```
+
+`node --version` 必须为 `v22` 或更高版本；两个版本命令都应能正常输出后再继续。
 
 ### 2. 配置第一个网站
 
@@ -58,6 +62,8 @@ Copy-Item sites.example.json sites.json
 cookies.txt
 ```
 
+可以参考仓库中的 `cookies.example.txt` 了解文件格式，但其中只有占位值，不能直接登录。
+
 一次只放一个网站的 Cookie。程序会根据 Cookie domain 自动识别对应站点，并把登录状态保存到共享的 `user-data/`；Cookie 导入成功后，日常运行不需要重复导出。已配置且有效的 AT 不依赖这份 Cookie，但保留浏览器登录状态便于失效回退和人工处理。
 
 ### 4. 首次运行
@@ -96,7 +102,7 @@ pnpm run start:auto
 
 遇到 AT 失效时，程序会在终端和日志中明确记录 AT 预检失败及 Cookie 回退。可以更新 `sites.json` 中该站点的 `accessToken`；如果暂时无法取得新 AT，也可以重新导出该网站的 Netscape Cookie，覆盖根目录的 `cookies.txt` 后再次运行。程序只会替换自动识别出的那个站点的 Cookie。
 
-## 先理解三个核心结论
+## 先理解四个核心结论
 
 1. **标准接入需要地址和用户 ID，认证优先使用可选 AT，Cookie 作为兜底。** 未配置 AT 时会直接走 Cookie；AT 预检失败时才会自动回退 Cookie。
 2. **所有不同域名的网站共用一份 `user-data/`。** Cookie 和 LocalStorage 会由 Chromium 按域名或 origin 隔离。
@@ -160,6 +166,7 @@ userId ─────────────────→ 生成 New-Api-Use
 ├─ user-data/                所有网站共用的 Chromium 用户目录
 ├─ logs/                     按北京时间生成的每日运行日志
 ├─ cookies.txt               唯一的 Cookie 更新入口
+├─ cookies.example.txt       Netscape Cookie 格式示例，不含真实凭据
 ├─ sites.json                本机真实站点、用户 ID 和 AT 配置
 ├─ sites.example.json        可提交的配置示例
 ├─ .env                      本机运行配置
@@ -216,7 +223,7 @@ NAVIGATION_TIMEOUT_MS=30000
 | `PROXY_SERVER` | `http://127.0.0.1:7890` | 所有 `useProxy: true` 站点共用的统一代理 |
 | `NAVIGATION_TIMEOUT_MS` | `30000` | 页面导航超时，单位为毫秒 |
 
-`.env` 只保存相对稳定的路径、代理和超时配置。手动/自动运行模式不再通过 `.env` 控制，而是在每次启动时使用 `--mode` 明确指定。旧版本的 `HEADLESS` 和 `KEEP_BROWSER_OPEN` 已停用，即使旧 `.env` 中仍有这两行也不会生效，可以直接删除。
+`.env` 可省略；缺少时全部使用表中的默认值。相对路径统一基于项目根目录解析，不取决于启动命令的当前目录。`.env` 只保存相对稳定的路径、代理和超时配置。手动/自动运行模式不再通过 `.env` 控制，而是在每次启动时使用 `--mode` 明确指定。旧版本的 `HEADLESS` 和 `KEEP_BROWSER_OPEN` 已停用，即使旧 `.env` 中仍有这两行也不会生效，可以直接删除。
 
 ## 添加一个标准 NewAPI 网站
 
@@ -244,18 +251,20 @@ NAVIGATION_TIMEOUT_MS=30000
 
 字段说明：
 
-| 字段 | 说明 |
-| --- | --- |
-| `id` | 本机唯一的短别名，只允许小写字母、数字、短横线和下划线 |
-| `name` | 日志中显示的名称 |
-| `adapter` | 标准 NewAPI 使用 `newapi` |
-| `baseUrl` | 个人设置页完整地址，只支持 HTTP/HTTPS |
-| `userId` | 页面显示的正整数用户 ID |
-| `accessToken` | 可选的系统 Access Token；填原始值，不要加 `Bearer `；空字符串表示直接使用 Cookie |
-| `useProxy` | 是否使用 `.env` 中的统一代理；可省略，默认 `true`；设为 `false` 时该站直连 |
-| `enabled` | 运行全部站点时是否包含该站点 |
+| 字段 | 必填 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `id` | 是 | 无 | 本机唯一的短别名，只允许小写字母、数字、短横线和下划线 |
+| `name` | 否 | 与 `id` 相同 | 日志中显示的名称；空字符串也会回退为 `id` |
+| `adapter` | 否 | `newapi` | 标准 NewAPI 使用 `newapi` |
+| `baseUrl` | 是 | 无 | 个人设置页完整地址，只支持 HTTP/HTTPS |
+| `userId` | 是 | 无 | 页面显示的正整数用户 ID |
+| `accessToken` | 否 | 空字符串 | 系统 Access Token 原始值，不要加 `Bearer `；为空时直接使用 Cookie |
+| `useProxy` | 否 | `true` | 是否使用 `.env` 中的统一代理；设为 `false` 时该站直连 |
+| `enabled` | 否 | `true` | 运行全部站点时是否包含该站点；使用 `--site` 显式选择时仍可运行停用站点 |
 
 注意：同一份 `user-data` 不支持同一 origin 下的两个不同账号。配置中出现重复 origin 时，程序会直接拒绝启动。不同域名的多个账号不受影响。
+
+`sites.json` 是标准 JSON，不支持注释、尾随逗号或单引号。修改后先执行 `pnpm sites`；只有配置能被完整解析并列出站点，才继续签到。
 
 ## 站点级代理开关
 
@@ -312,6 +321,8 @@ Turnstile 是对“提交签到”这一步的人机验证，不等于 AT 失效
 
 ## Cookie 自动识别与更新
 
+仓库中的 `cookies.example.txt` 只用于展示 Netscape 列结构和 `#HttpOnly_` 写法，其中的域名和值都是占位内容，不能直接用于登录。实际使用时，应由浏览器扩展导出真实 Cookie，并保存为被 `.gitignore` 忽略的 `cookies.txt`。
+
 ### 为什么同名 `session` 不会冲突
 
 浏览器识别 Cookie 的关键不是文件名，也不只是 Cookie 名称，而是类似下面的组合：
@@ -350,7 +361,7 @@ pnpm run start:manual -- --site example
 4. 只清除目标站点中与新文件同名的旧 Cookie；
 5. 写入新 Cookie；
 6. 保留其他站点 Cookie、目标站点其他不同名 Cookie 和所有 LocalStorage；
-7. 通过 `/api/user/self` 验证登录状态。
+7. 后续只有当某个已选站点实际走 Cookie/user-data 通道时，才通过 `/api/user/self` 验证该站登录状态。
 
 如果根目录没有 `cookies.txt`，程序会直接复用 `user-data`。如果文件内容和 profile 中的 Cookie 已一致，则跳过重复导入。
 
@@ -361,6 +372,20 @@ user-data/.newapi-cookie-imports.json
 ```
 
 该文件只保存站点 ID、SHA-256 和导入时间，不保存 Cookie 值。
+
+`cookies.txt` 是全局更新入口，每次签到启动时都会检查，与本次 `--site` 选择无关。例如根目录保留的是 C 站 Cookie，即使本轮只运行 A 站，日志仍可能显示“已自动识别站点 C”；只要结果是“未变化”或正常导入，这不会让 A 站使用 C 站 Cookie，也不会影响 AT 认证。更新完成后可以保留该文件，也可以删除；已经导入的状态仍保存在 `user-data/`。
+
+### 验证 Cookie 兜底是否真的可用
+
+AT 正常并不能证明 Cookie 兜底也有效。首次接入或更新 Cookie 后，建议单独验证一次：
+
+1. 确认新 Cookie 已放入根目录，且 `useProxy` 与该站实际网络要求一致；
+2. 暂时把目标站点的 `accessToken` 改为空字符串，不要填入故意伪造的值；
+3. 执行 `pnpm run start:auto -- --site <站点 id>`；
+4. 检查终端或日志是否出现 `认证方式=Cookie/user-data`，并确认结果为“签到成功”或“今日已签到”；
+5. 验证完成后立即恢复原来的 `accessToken`。
+
+如果这一步失败，应先更新 Cookie 或修正 `userId`、`useProxy`，不要等到 AT 真正失效后才发现兜底不可用。
 
 ### 自动识别的安全边界
 
@@ -412,6 +437,35 @@ pnpm run start:prod:auto -- --site example
 
 所有站点顺序执行。Cookie 通道共用同一个持久化 Chromium 上下文，避免多个浏览器进程争用同一个 profile；AT 通道使用独立无 Cookie 的 API 请求上下文。某个站点失败后，程序会记录错误并继续处理其他站点；只要存在失败或待人工验证的站点，进程最终退出码为 `1`。
 
+## Windows 计划任务
+
+计划任务推荐直接调用 `start:auto`。先在日常使用的 PowerShell 中取得 `pnpm.cmd` 的绝对路径：
+
+```powershell
+(Get-Command pnpm.cmd).Source
+```
+
+然后打开“任务计划程序”，创建任务并填写：
+
+| 项目 | 配置 |
+| --- | --- |
+| 运行用户 | 与手动测试项目时相同的 Windows 用户；这样才能访问同一项目目录和 `user-data` |
+| 触发器 | 每天一次，时间按需要设置 |
+| 程序或脚本 | `powershell.exe` |
+| 添加参数 | `-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& 'C:\实际路径\pnpm.cmd' run start:auto; exit $LASTEXITCODE"` |
+| 起始于 | 项目根目录的绝对路径，例如 `C:\Projects\newapi-check-in`；不要加引号 |
+
+“起始于”非常重要：`pnpm` 需要从包含 `package.json` 的项目根目录启动。任务设置建议选择“如果任务已在运行，则不启动新实例”，避免两个 Chromium 同时争用 `user-data`。AT 与无头浏览器不要求桌面窗口，因此可以按系统条件选择“无论用户是否登录都运行”。
+
+保存任务后不要等到第二天，先右键“运行”做一次验收：
+
+1. 查看任务历史中的返回码；全部站点成功或今日已签到时为 `0`，任一站失败或等待人工验证时为 `1`；
+2. 检查当天 `logs/YYYYMMDD.log` 是否新增了一个运行 ID；
+3. 确认日志中的“本次站点”“通用代理/直连”和最终汇总符合预期；
+4. 再次触发时应安全地显示“今日已签到”，不会重复获得奖励。
+
+如果改用编译产物，应先执行 `pnpm run build`，再让计划任务运行 `node dist/index.js --mode auto`。每次更新 TypeScript 源码后都要重新构建；日常维护更简单的方案仍是 `pnpm run start:auto`。
+
 ## 运行日志
 
 每次执行签到命令时，程序会自动创建 `logs` 目录，并按北京时间的运行开始日期写入日志：
@@ -428,7 +482,7 @@ logs/20260628.log
 - 本次选中的站点、脱敏后的共享用户目录、统一代理地址和直连站点；
 - `cookies.txt` 是否缺失、未变化或已导入，以及自动识别出的站点和替换数量；
 - 每个站点的实际网络方式、是否尝试 AT、AT 预检是否成功、Cookie 回退原因和最终认证方式；
-- 每个站点的名称、地址、实际页面和标题；
+- 每个站点的名称和地址；走 Cookie 通道或手动打开验证页时，还会记录实际页面和标题；
 - 每个站点是签到成功、今日已签到、待人工验证还是失败；
 - 新签到获得的美元额度；今日已签到或未完成时，本次奖励记录为 `$0.00`；
 - 异常消息和堆栈；
@@ -437,16 +491,17 @@ logs/20260628.log
 示例：
 
 ```text
-2026-06-28 08:30:00.000 INFO [site-a] AT 预检成功，本轮使用 Access Token。
-2026-06-28 08:30:00.500 INFO [site-a] 签到结果：成功；认证方式=Access Token；奖励=$1.40；签到成功，获得 $1.40。
-2026-06-28 08:30:01.000 WARN [site-b] AT 预检失败，将回退 Cookie/user-data：Access Token 无效。
-2026-06-28 08:30:02.000 INFO [site-b] 签到结果：今日已签到；认证方式=Cookie/user-data；本次奖励=$0.00；今日已签到，累计签到 6 天。
+2026-06-28 08:30:00.000 INFO [site-a] AT 预检成功，本次使用 Access Token。
+2026-06-28 08:30:00.500 INFO [site-a] 认证方式=Access Token；签到结果：成功；奖励=$1.40；签到成功，获得 $1.40。
+2026-06-28 08:30:01.000 WARN [site-b] AT 预检失败：Access Token 无效；切换 Cookie/user-data 兜底。
+2026-06-28 08:30:01.500 INFO [site-b] 认证方式：Cookie/user-data（AT 预检失败：Access Token 无效）。
+2026-06-28 08:30:02.000 INFO [site-b] 认证方式=Cookie/user-data；签到结果：今日已签到；本次奖励=$0.00；今日已签到，累计签到 6 天。
 2026-06-28 08:30:02.000 INFO [汇总] 站点总数=2，签到成功=1，今日已签到=1，待人工验证=0，失败=0，本次奖励=$1.40
 ```
 
 日志文件不会记录 AT、Cookie 值、完整认证请求头或 `cookies.txt` 正文。项目内的日志文件和用户数据目录只显示 `logs/20260628.log`、`user-data` 这样的相对路径；普通消息和异常堆栈中的项目根目录、用户主目录、Cookie 文件及用户数据目录会分别替换为 `[项目目录]`、`[用户目录]`、`[Cookie 文件]` 和 `[用户数据目录]`。日志仍会包含站点域名和页面地址，因此 `logs/` 已加入 `.gitignore`，向他人发送前仍应按需要检查和脱敏。
 
-如果程序连日志目录都无法创建，会直接在终端报告错误并退出。常见原因是项目目录只读、磁盘空间不足或日志文件被其他程序独占。程序在手动模式下会等浏览器关闭后才写入本轮结束和汇总信息；计划任务应使用 `--mode auto`。
+如果程序连日志目录都无法创建，会直接在终端报告错误并退出。常见原因是项目目录只读、磁盘空间不足或日志文件被其他程序独占。手动模式只有在 Cookie 通道保留了页面，或 AT 检出 Turnstile 并打开了人工验证页时，才会等待浏览器关闭后写入本轮结束和汇总信息；全部站点都由 AT 无需人工处理地完成时会直接退出。计划任务应使用 `--mode auto`。
 
 ## 标准签到流程
 
@@ -475,8 +530,17 @@ quota_per_unit = 500000
 
 | 现象或错误 | 原因 | 处理方式 |
 | --- | --- | --- |
+| `node` 或 `pnpm` 无法识别 | Node.js/pnpm 未安装，或计划任务使用的账户没有对应 PATH | 在同一账户下执行 `node --version`、`pnpm --version`；Node.js 必须为 22 或更高版本，并为计划任务使用 `pnpm.cmd` 绝对路径 |
+| `Executable doesn't exist`、找不到 Chromium | Playwright 包已安装，但对应浏览器尚未下载或升级后版本不匹配 | 执行 `pnpm run browser:install` 后重试 |
+| `无法读取站点配置文件` 并包含 JSON 解析错误 | `sites.json` 使用了注释、单引号、尾随逗号，或括号不完整 | 按标准 JSON 修正；先执行 `pnpm sites` 验证，不要直接运行签到 |
 | `找不到站点配置文件` | 尚未创建 `sites.json`，或 `SITES_FILE` 路径错误 | 从 `sites.example.json` 复制并检查 `.env` |
 | `sites.json 至少需要配置一个站点` | `sites` 数组为空 | 添加至少一个站点 |
+| `id 只能包含小写字母...` | `id` 使用了空格、大写字母、中文或其他字符 | 改成由小写字母、数字、短横线和下划线组成的本机唯一简称 |
+| `baseUrl 不是有效网址` 或 `只支持 http/https` | 地址缺少协议、拼写错误或使用了其他协议 | 从浏览器地址栏复制完整个人设置页地址，并保留 `https://` |
+| `userId 必须是正整数` | 填写了用户名、空值、零或小数 | 使用个人设置页用户卡片显示的数字 ID |
+| `enabled 必须是布尔值` | 写成字符串 `"true"`、数字或 `null` | 使用不带引号的 JSON 布尔值 `true`/`false`；省略时默认启用 |
+| `NAVIGATION_TIMEOUT_MS 必须是正整数` | `.env` 中的超时为空以外的非正整数或非数字 | 改成毫秒正整数，例如 `30000` |
+| `没有启用的站点` | 未指定 `--site`，同时所有站点的 `enabled` 都是 `false` | 启用需要自动运行的站点，或使用 `--site <id>` 显式运行一个停用站点 |
 | `重复站点 id` | 两个实例使用了同一个别名 | 修改其中一个 `id` |
 | `同一份 user-data 不支持同域名多账号` | 配置了相同 origin 的多个账号 | 使用不同 Chromium profile，或只保留一个账号 |
 | `未知适配器` | `adapter` 字段拼写错误或适配器未注册 | 标准站点使用 `newapi`；非标准站点需要开发新适配器 |
@@ -489,6 +553,7 @@ quota_per_unit = 500000
 | `cookies.txt 的域名未匹配任何已配置站点` | Cookie 对应网站尚未加入 `sites.json`，或导错网站 | 检查 Cookie 第一列 domain 和 `baseUrl` hostname |
 | `cookies.txt 同时匹配多个站点` | 文件包含多个站点 Cookie，或父域覆盖多个子域 | 每次只导出一个网站；避免使用有歧义的父域 Cookie |
 | `没有尚未过期的有效 Cookie` | 导出的 Cookie 已过期 | 重新登录网站并导出新 Cookie |
+| 运行 A 站时 Cookie 日志显示 B 站 | 根目录保留的是 B 站 `cookies.txt`；该全局入口每次启动都会检查 | 这是预期行为，不代表 A 站使用了 B 站 Cookie；确认日志为“未变化/正常导入”，不再需要更新时也可删除 `cookies.txt` |
 | `登录状态校验失败`、`Unauthorized` | Cookie 失效、`userId` 错误，或二者属于不同账号 | 核对个人设置页 ID，覆盖根目录 `cookies.txt` 后重跑 |
 | 页面跳转到 `/login` | 浏览器会话无效，或前端没有恢复登录信息 | 优先检查 Cookie 与 `userId`；确认 `/api/user/self` 可用 |
 | 某站失败但其他站继续运行 | 设计行为：单站错误隔离 | 查看对应 `[site-id] 失败` 日志，单独运行该站排查 |
@@ -499,10 +564,13 @@ quota_per_unit = 500000
 | 显示金额和网页不一致 | 网站改变了货币显示规则或兑换率 | 检查 `quota_display_type`、`quota_per_unit`，必要时扩展格式化逻辑 |
 | `ERR_PROXY_CONNECTION_FAILED` 或导航超时 | 7890 代理未启动，或目标站不允许当前代理线路 | 普通站点启动代理并检查端口；确认只能直连的站点在 `sites.json` 设置 `useProxy: false` |
 | Chromium 提示 profile 正在使用 | 另一进程正在打开同一 `user-data` | 关闭旧浏览器/脚本进程；不要并行运行两个项目实例 |
-| `pnpm run start:manual` 一直不退出 | 本轮使用了 Cookie 通道，手动模式会保留浏览器窗口 | 关闭浏览器或按 `Ctrl+C`；计划任务改用 `pnpm run start:auto` |
+| `pnpm run start:manual` 一直不退出 | 本轮使用了 Cookie 通道，或 AT 检出 Turnstile 后打开了人工验证页 | 完成人工处理后关闭浏览器，或按 `Ctrl+C`；计划任务改用 `pnpm run start:auto` |
 | `--mode 后必须提供 manual 或 auto` | 模式值漏写或拼写错误 | 手动运行使用 `--mode manual`，计划任务使用 `--mode auto` |
+| `--all 与 --site 不能同时使用` | 同一命令混用了两种站点选择方式 | 删除其中一种；不传二者时默认运行所有 `enabled: true` 站点 |
 | 当天日志里出现多轮记录 | 同一天执行了多次，日志采用追加模式 | 根据“运行 ID”和分隔线定位对应的一轮 |
 | `logs` 目录没有生成 | 只执行了 `pnpm sites`，或目录无法写入 | 列表命令不写日志；签到命令失败时检查终端中的文件系统错误 |
+| 计划任务显示完成但没有新日志 | 工作目录、运行账户或 `pnpm.cmd` 路径配置错误，任务实际没有进入项目 | 按“Windows 计划任务”章节填写绝对路径和“起始于”，先手动右键运行并查看任务历史 |
+| 计划任务返回码为 `1` | 至少一个站点失败或需要人工验证 | 打开当天日志，按运行 ID 查找“失败”或“待人工验证”的站点；单独用 `--site` 重跑排查 |
 | 新增网站后 Git 没有差异 | 只修改了被忽略的 `sites.json` 和 `user-data` | 这是预期安全行为；需要共享时更新脱敏后的 `sites.example.json` |
 
 ## 什么情况下必须修改源码
