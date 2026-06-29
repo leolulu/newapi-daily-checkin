@@ -155,6 +155,14 @@ export class RunLogger {
     this.append(`${this.line("INFO", scope, safeMessage)}\n`);
   }
 
+  warn(scope: string, message: string): void {
+    const safeMessage = this.redact(message);
+    if (this.echo) {
+      console.warn(`[${scope}] ${safeMessage}`);
+    }
+    this.append(`${this.line("WARN", scope, safeMessage)}\n`);
+  }
+
   error(scope: string, message: string, error?: unknown): void {
     const safeMessage = this.redact(message);
     if (this.echo) {
@@ -182,6 +190,19 @@ export class RunLogger {
     this.redactions.sort((left, right) => right.sourceLength - left.sourceLength);
   }
 
+  addSecretRedaction(value: string, replacement = "[Access Token]"): void {
+    const secret = value.trim();
+    if (!secret || !replacement.trim()) {
+      return;
+    }
+    this.redactions.push({
+      pattern: new RegExp(escapeRegExp(secret), "gu"),
+      replacement,
+      sourceLength: secret.length,
+    });
+    this.redactions.sort((left, right) => right.sourceLength - left.sourceLength);
+  }
+
   summary(summary: RunSummary): void {
     this.info("汇总", formatRunSummary(summary));
   }
@@ -204,7 +225,11 @@ export class RunLogger {
     }
   }
 
-  private line(level: "INFO" | "ERROR", scope: string, message: string): string {
+  private line(
+    level: "INFO" | "WARN" | "ERROR",
+    scope: string,
+    message: string,
+  ): string {
     return `${formatLogTimestamp(this.now(), this.timeZone)} ${level} [${scope}] ${message}`;
   }
 

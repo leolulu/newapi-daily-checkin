@@ -1,4 +1,10 @@
-import type { APIResponse, BrowserContext, Page } from "playwright";
+import type {
+  APIRequestContext,
+  APIResponse,
+  BrowserContext,
+  Page,
+} from "playwright";
+import { AccessTokenPreflightError } from "../check-in.js";
 import type { RuntimeConfig, SiteConfig } from "../config.js";
 import type { CheckInResult, SiteAdapter } from "./types.js";
 
@@ -70,8 +76,25 @@ function apiUrl(site: SiteConfig, apiPath: string): string {
   return new URL(apiPath, site.baseUrl).toString();
 }
 
-function authHeaders(site: SiteConfig): Record<string, string> {
+function userHeaders(site: SiteConfig): Record<string, string> {
   return { "New-Api-User": String(site.userId) };
+}
+
+export function normalizeAccessToken(accessToken: string): string {
+  return accessToken.trim().replace(/^Bearer\s+/iu, "").trim();
+}
+
+export function buildAccessTokenHeaders(
+  site: SiteConfig,
+): Record<string, string> {
+  const accessToken = normalizeAccessToken(site.accessToken);
+  if (!accessToken) {
+    throw new Error(`${site.name} 没有配置有效的 Access Token。`);
+  }
+  return {
+    Authorization: `Bearer ${accessToken}`,
+    "New-Api-User": String(site.userId),
+  };
 }
 
 async function readEnvelope<T>(
@@ -101,7 +124,7 @@ async function prepareAuthenticatedContext(
   site: SiteConfig,
 ): Promise<void> {
   const response = await context.request.get(apiUrl(site, "/api/user/self"), {
-    headers: authHeaders(site),
+    headers: userHeaders(site),
   });
   const envelope = await readEnvelope<SiteUser>(response, `${site.name} 登录校验`);
   const user = envelope.data;
@@ -133,11 +156,56 @@ async function checkIn(
     throw new Error(`${site.name} 登录失效，页面被重定向到 /login。`);
   }
 
+  return performCheckIn(context.request, site, userHeaders(site));
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function checkInWithAccessToken(
+  requestContext: APIRequestContext,
+  _runtime: RuntimeConfig,
+  site: SiteConfig,
+): Promise<CheckInResult> {
+  let headers: Record<string, string>;
+  try {
+    headers = buildAccessTokenHeaders(site);
+  } catch (error) {
+    throw new AccessTokenPreflightError(errorMessage(error), { cause: error });
+  }
+
+  try {
+    const response = await requestContext.get(apiUrl(site, "/api/user/self"), {
+      headers,
+    });
+    const envelope = await readEnvelope<SiteUser>(
+      response,
+      `${site.name} AT 预检`,
+    );
+    const user = envelope.data;
+    if (!user || Number(user.id) !== site.userId) {
+      throw new Error("Access Token 与 userId 不匹配。");
+    }
+  } catch (error) {
+    throw new AccessTokenPreflightError(
+      `${site.name} AT 预检失败：${errorMessage(error)}`,
+      { cause: error },
+    );
+  }
+
+  return performCheckIn(requestContext, site, headers);
+}
+
+async function performCheckIn(
+  requestContext: APIRequestContext,
+  site: SiteConfig,
+  headers: Record<string, string>,
+): Promise<CheckInResult> {
   const month = new Date().toISOString().slice(0, 7);
-  const headers = authHeaders(site);
   const [publicStatusResponse, checkInStatusResponse] = await Promise.all([
-    context.request.get(apiUrl(site, "/api/status")),
-    context.request.get(
+    requestContext.get(apiUrl(site, "/api/status")),
+    requestContext.get(
       apiUrl(site, `/api/user/checkin?month=${encodeURIComponent(month)}`),
       { headers },
     ),
@@ -175,7 +243,7 @@ async function checkIn(
     };
   }
 
-  const response = await context.request.post(
+  const response = await requestContext.post(
     apiUrl(site, "/api/user/checkin"),
     { headers },
   );
@@ -228,6 +296,7 @@ export const newApiAdapter: SiteAdapter = {
   displayName: "NewAPI",
   prepareContext: prepareAuthenticatedContext,
   checkIn,
+  checkInWithAccessToken,
 };
 
 export const newApiPaths = {

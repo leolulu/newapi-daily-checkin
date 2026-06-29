@@ -19,6 +19,8 @@ export interface SiteConfig {
   adapter: string;
   baseUrl: URL;
   userId: number;
+  accessToken: string;
+  useProxy: boolean;
   enabled: boolean;
 }
 
@@ -43,6 +45,8 @@ interface RawSite {
   adapter?: unknown;
   baseUrl?: unknown;
   userId?: unknown;
+  accessToken?: unknown;
+  useProxy?: unknown;
   enabled?: unknown;
 }
 
@@ -106,6 +110,12 @@ function parseSite(raw: RawSite, index: number): SiteConfig {
   if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") {
     throw new Error(`${label}的 enabled 必须是布尔值。`);
   }
+  if (raw.accessToken !== undefined && typeof raw.accessToken !== "string") {
+    throw new Error(`${label}的 accessToken 必须是字符串。`);
+  }
+  if (raw.useProxy !== undefined && typeof raw.useProxy !== "boolean") {
+    throw new Error(`${label}的 useProxy 必须是布尔值。`);
+  }
 
   return {
     id: raw.id,
@@ -116,6 +126,9 @@ function parseSite(raw: RawSite, index: number): SiteConfig {
         : "newapi",
     baseUrl,
     userId,
+    accessToken:
+      typeof raw.accessToken === "string" ? raw.accessToken.trim() : "",
+    useProxy: raw.useProxy ?? true,
     enabled: raw.enabled ?? true,
   };
 }

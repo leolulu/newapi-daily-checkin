@@ -1,5 +1,11 @@
 import { mkdir } from "node:fs/promises";
-import { chromium, type BrowserContext, type Page } from "playwright";
+import {
+  chromium,
+  request,
+  type APIRequestContext,
+  type BrowserContext,
+  type Page,
+} from "playwright";
 import type { RuntimeConfig, SiteConfig } from "./config.js";
 import {
   importCookieUpdate,
@@ -10,6 +16,9 @@ import type { SiteAdapter } from "./sites/index.js";
 export type PersistentLaunchOptions = NonNullable<
   Parameters<typeof chromium.launchPersistentContext>[1]
 >;
+export type IsolatedRequestContextOptions = NonNullable<
+  Parameters<typeof request.newContext>[0]
+>;
 
 export interface BrowserRuntime {
   context: BrowserContext;
@@ -18,11 +27,41 @@ export interface BrowserRuntime {
 
 export function buildLaunchOptions(
   config: RuntimeConfig,
+  sites: SiteConfig[] = [],
 ): PersistentLaunchOptions {
+  const directHosts = [
+    ...new Set(
+      sites
+        .filter((site) => !site.useProxy)
+        .map((site) => site.baseUrl.hostname),
+    ),
+  ];
   return {
     headless: config.headless,
-    proxy: { server: config.proxyServer },
+    proxy: {
+      server: config.proxyServer,
+      ...(directHosts.length > 0 ? { bypass: directHosts.join(",") } : {}),
+    },
   };
+}
+
+export function buildIsolatedRequestContextOptions(
+  runtime: RuntimeConfig,
+  useProxy: boolean,
+): IsolatedRequestContextOptions {
+  return {
+    ...(useProxy ? { proxy: { server: runtime.proxyServer } } : {}),
+    timeout: runtime.navigationTimeoutMs,
+  };
+}
+
+export async function createIsolatedRequestContext(
+  runtime: RuntimeConfig,
+  useProxy: boolean,
+): Promise<APIRequestContext> {
+  return request.newContext(
+    buildIsolatedRequestContextOptions(runtime, useProxy),
+  );
 }
 
 export async function launchBrowserContext(
@@ -32,7 +71,7 @@ export async function launchBrowserContext(
   await mkdir(runtime.userDataDir, { recursive: true });
   const context = await chromium.launchPersistentContext(
     runtime.userDataDir,
-    buildLaunchOptions(runtime),
+    buildLaunchOptions(runtime, sites),
   );
   context.setDefaultNavigationTimeout(runtime.navigationTimeoutMs);
 
@@ -60,6 +99,20 @@ export async function openSitePage(
   adapter: SiteAdapter,
 ): Promise<Page> {
   await adapter.prepareContext(context, runtime, site);
+  const page = await context.newPage();
+  try {
+    await page.goto(site.baseUrl.toString(), { waitUntil: "domcontentloaded" });
+    return page;
+  } catch (error) {
+    await page.close();
+    throw error;
+  }
+}
+
+export async function openSitePageForManualReview(
+  context: BrowserContext,
+  site: SiteConfig,
+): Promise<Page> {
   const page = await context.newPage();
   try {
     await page.goto(site.baseUrl.toString(), { waitUntil: "domcontentloaded" });

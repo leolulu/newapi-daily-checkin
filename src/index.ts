@@ -2,10 +2,16 @@ import path from "node:path";
 import { homedir } from "node:os";
 import process from "node:process";
 import {
+  createIsolatedRequestContext,
   launchBrowserContext,
   openSitePage,
+  openSitePageForManualReview,
 } from "./browser.js";
-import { runCheckIn } from "./check-in.js";
+import {
+  AccessTokenPreflightError,
+  runAccessTokenCheckIn,
+  runCheckIn,
+} from "./check-in.js";
 import {
   applyRunMode,
   loadConfig,
@@ -15,6 +21,7 @@ import {
 import type { CookieImportResult } from "./cookie-loader.js";
 import { RunLogger, type RunSummary } from "./logger.js";
 import { resolveSiteAdapter } from "./sites/index.js";
+import type { CheckInResult } from "./sites/types.js";
 
 function describeCookieResult(result: CookieImportResult): string {
   switch (result.status) {
@@ -57,6 +64,14 @@ function createEmptySummary(): RunSummary {
   };
 }
 
+function describeAuthMethod(method: "access-token" | "cookie"): string {
+  return method === "access-token" ? "Access Token" : "Cookie/user-data";
+}
+
+function describeNetwork(useProxy: boolean): string {
+  return useProxy ? "通用代理" : "直连";
+}
+
 function listSites(): void {
   const config = loadConfig();
   const selection = selectSites(config.sites, process.argv.slice(2));
@@ -65,7 +80,7 @@ function listSites(): void {
   }
   for (const site of config.sites) {
     console.log(
-      `${site.id}\t${site.enabled ? "启用" : "停用"}\t${site.name}\t${site.baseUrl.hostname}`,
+      `${site.id}\t${site.enabled ? "启用" : "停用"}\t${describeNetwork(site.useProxy)}\t${site.name}\t${site.baseUrl.hostname}`,
     );
   }
 }
@@ -87,6 +102,14 @@ async function runWithLogging(): Promise<void> {
     if (selection.listOnly) {
       throw new Error("内部错误：签到命令被识别为站点列表命令。");
     }
+    for (const site of config.sites) {
+      if (site.accessToken !== "") {
+        logger.addSecretRedaction(site.accessToken);
+        logger.addSecretRedaction(
+          site.accessToken.replace(/^Bearer\s+/iu, "").trim(),
+        );
+      }
+    }
     const runtime = applyRunMode(config.runtime, selection.mode);
     summary.totalSites = selection.sites.length;
     logger.addPathRedaction(runtime.userDataDir, "[用户数据目录]");
@@ -101,7 +124,11 @@ async function runWithLogging(): Promise<void> {
       "配置",
       `共用用户目录：${describeProjectPath(runtime.userDataDir)}`,
     );
-    logger.info("配置", `浏览器代理：${runtime.proxyServer}`);
+    logger.info("配置", `通用代理：${runtime.proxyServer}`);
+    logger.info(
+      "配置",
+      `直连站点：${selection.sites.filter((site) => !site.useProxy).map((site) => site.id).join(", ") || "无"}`,
+    );
     logger.info(
       "配置",
       `本次站点：${selection.sites.map((site) => site.id).join(", ")}`,
@@ -126,29 +153,110 @@ async function runWithLogging(): Promise<void> {
 
     logger.info("Cookie", describeCookieResult(cookieResult));
     const keptPages: Awaited<ReturnType<typeof openSitePage>>[] = [];
+    const accessTokenContexts = new Map<
+      boolean,
+      Awaited<ReturnType<typeof createIsolatedRequestContext>>
+    >();
+    const accessTokenContextErrors = new Map<boolean, string>();
+    const accessTokenProxyModes = new Set(
+      selection.sites
+        .filter((site) => site.accessToken !== "")
+        .map((site) => site.useProxy),
+    );
+    for (const useProxy of accessTokenProxyModes) {
+      try {
+        accessTokenContexts.set(
+          useProxy,
+          await createIsolatedRequestContext(runtime, useProxy),
+        );
+        logger.info(
+          "AT",
+          `已创建独立无 Cookie 请求上下文（${describeNetwork(useProxy)}）。`,
+        );
+      } catch (error) {
+        const contextError = formatError(error);
+        accessTokenContextErrors.set(useProxy, contextError);
+        logger.warn(
+          "AT",
+          `无法创建${describeNetwork(useProxy)}请求上下文，将使用 Cookie 兜底：${contextError}`,
+        );
+      }
+    }
 
     try {
       for (const site of selection.sites) {
         const adapter = resolveSiteAdapter(site);
         logger.info(
           site.id,
-          `开始处理：${site.name}；地址=${site.baseUrl.toString()}`,
+          `开始处理：${site.name}；网络=${describeNetwork(site.useProxy)}；地址=${site.baseUrl.toString()}`,
         );
         try {
-          const page = await openSitePage(
-            context,
-            runtime,
-            site,
-            adapter,
+          let result: CheckInResult | undefined;
+          let page: Awaited<ReturnType<typeof openSitePage>> | undefined;
+          let authMethod: "access-token" | "cookie" = "cookie";
+          let cookieReason = "未配置 Access Token";
+          const accessTokenContext = accessTokenContexts.get(site.useProxy);
+          const accessTokenContextError = accessTokenContextErrors.get(
+            site.useProxy,
           );
-          logger.info(site.id, `页面：${page.url()}（${await page.title()}）`);
-          const result = await runCheckIn(
-            adapter,
-            context,
-            page,
-            runtime,
-            site,
-          );
+
+          if (site.accessToken !== "") {
+            if (accessTokenContext && adapter.checkInWithAccessToken) {
+              logger.info(
+                site.id,
+                `认证尝试：Access Token（独立无 Cookie，${describeNetwork(site.useProxy)}）。`,
+              );
+              try {
+                result = await runAccessTokenCheckIn(
+                  adapter,
+                  accessTokenContext,
+                  runtime,
+                  site,
+                );
+                authMethod = "access-token";
+                logger.info(site.id, "AT 预检成功，本次使用 Access Token。");
+              } catch (error) {
+                if (!(error instanceof AccessTokenPreflightError)) {
+                  logger.info(
+                    site.id,
+                    "AT 预检已通过，但后续签到流程失败；为避免重复提交，本轮不回退 Cookie。",
+                  );
+                  throw error;
+                }
+                cookieReason = `AT 预检失败：${formatError(error)}`;
+                logger.warn(
+                  site.id,
+                  `${cookieReason}；切换 Cookie/user-data 兜底。`,
+                );
+              }
+            } else {
+              cookieReason = adapter.checkInWithAccessToken
+                ? `AT 请求上下文不可用：${accessTokenContextError ?? "未知错误"}`
+                : `${adapter.displayName} 适配器不支持 Access Token`;
+              logger.warn(
+                site.id,
+                `${cookieReason}；切换 Cookie/user-data 兜底。`,
+              );
+            }
+          }
+
+          if (!result) {
+            logger.info(
+              site.id,
+              `认证方式：Cookie/user-data（${cookieReason}）。`,
+            );
+            page = await openSitePage(context, runtime, site, adapter);
+            logger.info(site.id, `页面：${page.url()}（${await page.title()}）`);
+            result = await runCheckIn(
+              adapter,
+              context,
+              page,
+              runtime,
+              site,
+            );
+          }
+
+          const authDescription = describeAuthMethod(authMethod);
 
           switch (result.status) {
             case "checked-in":
@@ -156,28 +264,42 @@ async function runWithLogging(): Promise<void> {
               summary.totalRewardUsd += result.rewardUsd ?? 0;
               logger.info(
                 site.id,
-                `签到结果：成功；奖励=${result.rewardUsd === undefined ? "无法换算" : `$${result.rewardUsd.toFixed(2)}`}；${result.message}`,
+                `认证方式=${authDescription}；签到结果：成功；奖励=${result.rewardUsd === undefined ? "无法换算" : `$${result.rewardUsd.toFixed(2)}`}；${result.message}`,
               );
               break;
             case "already-checked-in":
               summary.alreadyCheckedIn += 1;
               logger.info(
                 site.id,
-                `签到结果：今日已签到；本次奖励=$0.00；${result.message}`,
+                `认证方式=${authDescription}；签到结果：今日已签到；本次奖励=$0.00；${result.message}`,
               );
               break;
             case "captcha-required":
               summary.captchaRequired += 1;
+              if (runtime.keepBrowserOpen && !page) {
+                try {
+                  page = await openSitePageForManualReview(context, site);
+                  logger.info(
+                    site.id,
+                    `已打开人工验证页面：${page.url()}（${await page.title()}）`,
+                  );
+                } catch (error) {
+                  logger.warn(
+                    site.id,
+                    `无法打开人工验证页面：${formatError(error)}`,
+                  );
+                }
+              }
               logger.info(
                 site.id,
-                `签到结果：待人工验证；本次奖励=$0.00；${result.message}`,
+                `认证方式=${authDescription}；签到结果：待人工验证；本次奖励=$0.00；${result.message} Cookie 不能替代 Turnstile；${page ? "请在已打开的页面中人工处理" : `请运行 pnpm run start:manual -- --site ${site.id}`}。`,
               );
               break;
           }
 
-          if (runtime.keepBrowserOpen) {
+          if (page && runtime.keepBrowserOpen) {
             keptPages.push(page);
-          } else {
+          } else if (page) {
             await page.close();
           }
         } catch (error) {
@@ -196,6 +318,11 @@ async function runWithLogging(): Promise<void> {
         );
       }
     } finally {
+      await Promise.all(
+        [...accessTokenContexts.values()].map((requestContext) =>
+          requestContext.dispose(),
+        ),
+      );
       process.removeListener("SIGINT", closeOnSignal);
       process.removeListener("SIGTERM", closeOnSignal);
       await closeContext();

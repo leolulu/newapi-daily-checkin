@@ -1,4 +1,8 @@
-import type { BrowserContext, Page } from "playwright";
+import type {
+  APIRequestContext,
+  BrowserContext,
+  Page,
+} from "playwright";
 import type { RuntimeConfig, SiteConfig } from "../config.js";
 
 export type CheckInStatus =
@@ -23,6 +27,12 @@ export interface SiteAdapter {
   checkIn(
     context: BrowserContext,
     page: Page,
+    runtime: RuntimeConfig,
+    site: SiteConfig,
+  ): Promise<CheckInResult>;
+  /** 认证预检阶段的失败必须抛出 AccessTokenPreflightError；预检后的错误保持原类型。 */
+  checkInWithAccessToken?(
+    requestContext: APIRequestContext,
     runtime: RuntimeConfig,
     site: SiteConfig,
   ): Promise<CheckInResult>;

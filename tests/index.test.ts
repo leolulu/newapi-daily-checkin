@@ -3,8 +3,16 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { chromium } from "playwright";
-import { buildLaunchOptions } from "../src/browser.js";
+import {
+  chromium,
+  type APIRequestContext,
+  type APIResponse,
+} from "playwright";
+import {
+  buildIsolatedRequestContextOptions,
+  buildLaunchOptions,
+} from "../src/browser.js";
+import { AccessTokenPreflightError } from "../src/check-in.js";
 import {
   applyRunMode,
   selectSites,
@@ -28,9 +36,11 @@ import {
   type PlaywrightCookie,
 } from "../src/netscape-cookies.js";
 import {
+  buildAccessTokenHeaders,
   decideCheckInAction,
   formatQuotaUsd,
   newApiAdapter,
+  normalizeAccessToken,
 } from "../src/sites/newapi.js";
 import { resolveSiteAdapter } from "../src/sites/index.js";
 
@@ -41,6 +51,8 @@ function makeSite(id: string, hostname: string): SiteConfig {
     adapter: "newapi",
     baseUrl: new URL(`https://${hostname}/console/personal`),
     userId: 1,
+    accessToken: "",
+    useProxy: true,
     enabled: true,
   };
 }
@@ -61,6 +73,14 @@ function storedCookie(
     secure: true,
     sameSite: "Lax" as const,
   };
+}
+
+function apiResponse(body: unknown, status = 200): APIResponse {
+  return {
+    ok: () => status >= 200 && status < 300,
+    status: () => status,
+    json: async () => body,
+  } as unknown as APIResponse;
 }
 
 function createMemoryCookieContext(initialCookies: ReturnType<typeof storedCookie>[]) {
@@ -254,7 +274,7 @@ test("根目录没有 cookies.txt 时直接复用共享用户目录", async () =
   assert.equal(memory.getAddCallCount(), 0);
 });
 
-test("浏览器启动参数固定包含本地代理", () => {
+test("浏览器使用通用代理，并为 useProxy=false 的站点配置绕过", () => {
   const runtime: RuntimeConfig = {
     proxyServer: "http://127.0.0.1:7890",
     userDataDir: "user-data",
@@ -264,9 +284,21 @@ test("浏览器启动参数固定包含本地代理", () => {
     keepBrowserOpen: true,
     navigationTimeoutMs: 30_000,
   };
-  assert.deepEqual(buildLaunchOptions(runtime).proxy, {
+  const directSite = {
+    ...makeSite("direct", "direct.example"),
+    useProxy: false,
+  };
+  assert.deepEqual(buildLaunchOptions(runtime, [directSite]).proxy, {
+    server: "http://127.0.0.1:7890",
+    bypass: "direct.example",
+  });
+  assert.deepEqual(buildIsolatedRequestContextOptions(runtime, true).proxy, {
     server: "http://127.0.0.1:7890",
   });
+  assert.equal(
+    buildIsolatedRequestContextOptions(runtime, false).proxy,
+    undefined,
+  );
 });
 
 test("显式指定模式后默认运行全部启用站点，也支持按 id 选择", () => {
@@ -334,6 +366,159 @@ test("运行模式由 --mode 参数决定，并拒绝无效或重复配置", () 
   );
 });
 
+test("Access Token 会规范为 Bearer 请求头且不会混入 Cookie", () => {
+  const site = {
+    ...makeSite("alpha", "alpha.example"),
+    userId: 1234,
+    accessToken: "  bearer secret-access-token  ",
+  };
+  assert.equal(normalizeAccessToken(site.accessToken), "secret-access-token");
+  assert.deepEqual(buildAccessTokenHeaders(site), {
+    Authorization: "Bearer secret-access-token",
+    "New-Api-User": "1234",
+  });
+  assert.equal("Cookie" in buildAccessTokenHeaders(site), false);
+});
+
+test("AT 预检成功后遇到 Turnstile 会停止提交且不混入 Cookie", async () => {
+  const site = {
+    ...makeSite("alpha", "alpha.example"),
+    accessToken: "secret-access-token",
+  };
+  const calls: Array<{
+    method: "GET" | "POST";
+    url: string;
+    headers?: Record<string, string>;
+  }> = [];
+  const requestContext = {
+    get: async (
+      url: string,
+      options?: { headers?: Record<string, string> },
+    ) => {
+      calls.push({ method: "GET", url, headers: options?.headers });
+      if (url.endsWith("/api/user/self")) {
+        return apiResponse({ success: true, data: { id: 1 } });
+      }
+      if (url.endsWith("/api/status")) {
+        return apiResponse({
+          success: true,
+          data: {
+            checkin_enabled: true,
+            turnstile_check: true,
+            quota_per_unit: 500_000,
+          },
+        });
+      }
+      return apiResponse({
+        success: true,
+        data: { stats: { checked_in_today: false, total_checkins: 8 } },
+      });
+    },
+    post: async (url: string, options?: { headers?: Record<string, string> }) => {
+      calls.push({ method: "POST", url, headers: options?.headers });
+      return apiResponse({ success: true });
+    },
+  } as unknown as APIRequestContext;
+
+  assert.ok(newApiAdapter.checkInWithAccessToken);
+  const result = await newApiAdapter.checkInWithAccessToken(
+    requestContext,
+    {
+      proxyServer: "http://127.0.0.1:7890",
+      userDataDir: "user-data",
+      cookiesFile: "cookies.txt",
+      cookieStateFile: "user-data/.cookie-state.json",
+      headless: true,
+      keepBrowserOpen: false,
+      navigationTimeoutMs: 30_000,
+    },
+    site,
+  );
+  assert.equal(result.status, "captcha-required");
+  assert.equal(calls.some((call) => call.method === "POST"), false);
+  assert.deepEqual(calls[0]?.headers, {
+    Authorization: "Bearer secret-access-token",
+    "New-Api-User": "1",
+  });
+  assert.equal("Cookie" in (calls[0]?.headers ?? {}), false);
+});
+
+test("AT 登录校验失败会抛出可回退到 Cookie 的预检错误", async () => {
+  const site = {
+    ...makeSite("alpha", "alpha.example"),
+    accessToken: "invalid-access-token",
+  };
+  const requestContext = {
+    get: async () =>
+      apiResponse({
+        success: false,
+        message: "Unauthorized, invalid access token",
+      }),
+  } as unknown as APIRequestContext;
+
+  assert.ok(newApiAdapter.checkInWithAccessToken);
+  await assert.rejects(
+    newApiAdapter.checkInWithAccessToken(
+      requestContext,
+      {
+        proxyServer: "http://127.0.0.1:7890",
+        userDataDir: "user-data",
+        cookiesFile: "cookies.txt",
+        cookieStateFile: "user-data/.cookie-state.json",
+        headless: true,
+        keepBrowserOpen: false,
+        navigationTimeoutMs: 30_000,
+      },
+      site,
+    ),
+    AccessTokenPreflightError,
+  );
+});
+
+test("AT 预检后的业务失败不会伪装成可回退错误", async () => {
+  const site = {
+    ...makeSite("alpha", "alpha.example"),
+    accessToken: "valid-access-token",
+  };
+  const requestContext = {
+    get: async (url: string) => {
+      if (url.endsWith("/api/user/self")) {
+        return apiResponse({ success: true, data: { id: 1 } });
+      }
+      if (url.endsWith("/api/status")) {
+        return apiResponse({
+          success: true,
+          data: { checkin_enabled: true, turnstile_check: false },
+        });
+      }
+      return apiResponse({ success: false, message: "签到状态暂不可用" }, 503);
+    },
+  } as unknown as APIRequestContext;
+
+  assert.ok(newApiAdapter.checkInWithAccessToken);
+  await assert.rejects(
+    newApiAdapter.checkInWithAccessToken(
+      requestContext,
+      {
+        proxyServer: "http://127.0.0.1:7890",
+        userDataDir: "user-data",
+        cookiesFile: "cookies.txt",
+        cookieStateFile: "user-data/.cookie-state.json",
+        headless: true,
+        keepBrowserOpen: false,
+        navigationTimeoutMs: 30_000,
+      },
+      site,
+    ),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error instanceof AccessTokenPreflightError, false);
+      assert.match(error.message, /签到状态暂不可用/u);
+      return true;
+    },
+  );
+});
+
 test("NewAPI 适配器与签到决策可由所有实例复用", () => {
   assert.equal(resolveSiteAdapter(makeSite("alpha", "alpha.example")), newApiAdapter);
   assert.equal(decideCheckInAction(true, true), "already-checked-in");
@@ -383,12 +568,16 @@ test("日志支持同日追加、结果汇总、错误堆栈和本机路径脱�
         { path: privateProjectPath, replacement: "[项目目录]" },
       ],
     });
+    first.addSecretRedaction("secret-access-token");
     first.info(
       "alpha",
       `签到结果：成功；奖励=$1.40；源码=${path.join(privateProjectPath, "src", "index.ts")}`,
     );
-    const testError = new Error("测试错误");
-    testError.stack = `Error: 测试错误\n    at ${path.join(privateProjectPath, "src", "index.ts")}:1:1`;
+    first.warn("alpha", "AT 预检失败，切换 Cookie 兜底");
+    const testError = new Error(
+      "测试错误：Authorization: Bearer secret-access-token",
+    );
+    testError.stack = `Error: 测试错误：Authorization: Bearer secret-access-token\n    at ${path.join(privateProjectPath, "src", "index.ts")}:1:1`;
     first.error("beta", "签到结果：失败", testError);
     first.summary(summary);
     await first.finish("failed");
@@ -408,8 +597,11 @@ test("日志支持同日追加、结果汇总、错误堆栈和本机路径脱�
     assert.match(content, /运行 ID=run-two/u);
     assert.match(content, /奖励=\$1\.40/u);
     assert.match(content, /堆栈：Error: 测试错误/u);
+    assert.match(content, /WARN \[alpha\] AT 预检失败/u);
     assert.ok(content.includes("[项目目录]"));
     assert.ok(!content.includes(privateProjectPath));
+    assert.ok(content.includes("Bearer [Access Token]"));
+    assert.ok(!content.includes("secret-access-token"));
     assert.ok(content.includes(formatRunSummary(summary)));
   } finally {
     await rm(directory, { recursive: true, force: true });

@@ -1,4 +1,8 @@
-import type { BrowserContext, Page } from "playwright";
+import type {
+  APIRequestContext,
+  BrowserContext,
+  Page,
+} from "playwright";
 import type { RuntimeConfig, SiteConfig } from "./config.js";
 import type { CheckInResult, SiteAdapter } from "./sites/index.js";
 
@@ -13,4 +17,25 @@ export async function runCheckIn(
   site: SiteConfig,
 ): Promise<CheckInResult> {
   return adapter.checkIn(context, page, runtime, site);
+}
+
+export async function runAccessTokenCheckIn(
+  adapter: SiteAdapter,
+  requestContext: APIRequestContext,
+  runtime: RuntimeConfig,
+  site: SiteConfig,
+): Promise<CheckInResult> {
+  if (!adapter.checkInWithAccessToken) {
+    throw new AccessTokenPreflightError(
+      `${adapter.displayName} 适配器暂不支持 Access Token。`,
+    );
+  }
+  return adapter.checkInWithAccessToken(requestContext, runtime, site);
+}
+
+export class AccessTokenPreflightError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "AccessTokenPreflightError";
+  }
 }

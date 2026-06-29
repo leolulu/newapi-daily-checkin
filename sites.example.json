@@ -6,6 +6,8 @@
       "adapter": "newapi",
       "baseUrl": "https://newapi.example.com/console/personal",
       "userId": 1234,
+      "accessToken": "",
+      "useProxy": true,
       "enabled": true
     }
   ]
