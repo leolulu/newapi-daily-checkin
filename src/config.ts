@@ -11,6 +11,9 @@ export interface RuntimeConfig {
   headless: boolean;
   keepBrowserOpen: boolean;
   navigationTimeoutMs: number;
+  retryMaxAttempts: number;
+  retryBaseDelayMs: number;
+  retrySiteBudgetMs: number;
 }
 
 export interface SiteConfig {
@@ -188,6 +191,21 @@ export function loadConfig(): ProjectConfig {
         "NAVIGATION_TIMEOUT_MS",
         process.env.NAVIGATION_TIMEOUT_MS,
         30_000,
+      ),
+      retryMaxAttempts: parsePositiveInteger(
+        "RETRY_MAX_ATTEMPTS",
+        process.env.RETRY_MAX_ATTEMPTS,
+        3,
+      ),
+      retryBaseDelayMs: parsePositiveInteger(
+        "RETRY_BASE_DELAY_MS",
+        process.env.RETRY_BASE_DELAY_MS,
+        2_000,
+      ),
+      retrySiteBudgetMs: parsePositiveInteger(
+        "RETRY_SITE_BUDGET_MS",
+        process.env.RETRY_SITE_BUDGET_MS,
+        120_000,
       ),
     },
     sites: loadSites(sitesFile),

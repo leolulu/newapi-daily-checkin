@@ -22,6 +22,7 @@ import type { CookieImportResult } from "./cookie-loader.js";
 import { RunLogger, type RunSummary } from "./logger.js";
 import { resolveSiteAdapter } from "./sites/index.js";
 import type { CheckInResult } from "./sites/types.js";
+import { createRetryContext } from "./retry.js";
 
 function describeCookieResult(result: CookieImportResult): string {
   switch (result.status) {
@@ -133,6 +134,10 @@ async function runWithLogging(): Promise<void> {
       "配置",
       `本次站点：${selection.sites.map((site) => site.id).join(", ")}`,
     );
+    logger.info(
+      "配置",
+      `重试策略：单请求最多尝试 ${runtime.retryMaxAttempts} 次；基础等待=${runtime.retryBaseDelayMs}ms；单站预算=${runtime.retrySiteBudgetMs}ms`,
+    );
 
     const { context, cookieResult } = await launchBrowserContext(
       runtime,
@@ -186,6 +191,28 @@ async function runWithLogging(): Promise<void> {
     try {
       for (const site of selection.sites) {
         const adapter = resolveSiteAdapter(site);
+        const retry = createRetryContext({
+          maxAttempts: runtime.retryMaxAttempts,
+          baseDelayMs: runtime.retryBaseDelayMs,
+          budgetMs: runtime.retrySiteBudgetMs,
+          onEvent: (event) => {
+            if (event.type === "retry-scheduled") {
+              logger.warn(
+                site.id,
+                `${event.operation}失败；${event.delayMs}ms 后进行第 ${event.nextAttempt}/${event.maxAttempts} 次尝试；原因=${formatError(event.error)}`,
+              );
+            } else if (event.type === "retry-succeeded") {
+              logger.info(
+                site.id,
+                `${event.operation}第 ${event.attempt}/${event.maxAttempts} 次尝试成功；单站累计耗时=${event.elapsedMs}ms`,
+              );
+            } else if (event.level === "warn") {
+              logger.warn(site.id, event.message);
+            } else {
+              logger.info(site.id, event.message);
+            }
+          },
+        });
         logger.info(
           site.id,
           `开始处理：${site.name}；网络=${describeNetwork(site.useProxy)}；地址=${site.baseUrl.toString()}`,
@@ -212,6 +239,7 @@ async function runWithLogging(): Promise<void> {
                   accessTokenContext,
                   runtime,
                   site,
+                  retry,
                 );
                 authMethod = "access-token";
                 logger.info(site.id, "AT 预检成功，本次使用 Access Token。");
@@ -245,7 +273,13 @@ async function runWithLogging(): Promise<void> {
               site.id,
               `认证方式：Cookie/user-data（${cookieReason}）。`,
             );
-            page = await openSitePage(context, runtime, site, adapter);
+            page = await openSitePage(
+              context,
+              runtime,
+              site,
+              adapter,
+              retry,
+            );
             logger.info(site.id, `页面：${page.url()}（${await page.title()}）`);
             result = await runCheckIn(
               adapter,
@@ -253,6 +287,7 @@ async function runWithLogging(): Promise<void> {
               page,
               runtime,
               site,
+              retry,
             );
           }
 
@@ -278,7 +313,12 @@ async function runWithLogging(): Promise<void> {
               summary.captchaRequired += 1;
               if (runtime.keepBrowserOpen && !page) {
                 try {
-                  page = await openSitePageForManualReview(context, site);
+                  page = await openSitePageForManualReview(
+                    context,
+                    site,
+                    runtime,
+                    retry,
+                  );
                   logger.info(
                     site.id,
                     `已打开人工验证页面：${page.url()}（${await page.title()}）`,

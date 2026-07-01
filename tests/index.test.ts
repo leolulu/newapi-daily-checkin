@@ -43,6 +43,13 @@ import {
   normalizeAccessToken,
 } from "../src/sites/newapi.js";
 import { resolveSiteAdapter } from "../src/sites/index.js";
+import {
+  createRetryContext,
+  RetryBudgetExceededError,
+  withRetry,
+  type RetryContext,
+  type RetryEvent,
+} from "../src/retry.js";
 
 function makeSite(id: string, hostname: string): SiteConfig {
   return {
@@ -55,6 +62,39 @@ function makeSite(id: string, hostname: string): SiteConfig {
     useProxy: true,
     enabled: true,
   };
+}
+
+function makeRuntime(
+  overrides: Partial<RuntimeConfig> = {},
+): RuntimeConfig {
+  return {
+    proxyServer: "http://127.0.0.1:7890",
+    userDataDir: "user-data",
+    cookiesFile: "cookies.txt",
+    cookieStateFile: "user-data/.cookie-state.json",
+    headless: false,
+    keepBrowserOpen: true,
+    navigationTimeoutMs: 30_000,
+    retryMaxAttempts: 3,
+    retryBaseDelayMs: 2_000,
+    retrySiteBudgetMs: 120_000,
+    ...overrides,
+  };
+}
+
+function makeRetry(events: RetryEvent[] = []): RetryContext {
+  let clockMs = 0;
+  return createRetryContext({
+    maxAttempts: 3,
+    baseDelayMs: 10,
+    budgetMs: 10_000,
+    now: () => clockMs,
+    sleep: async (delayMs) => {
+      clockMs += delayMs;
+    },
+    random: () => 0.5,
+    onEvent: (event) => events.push(event),
+  });
 }
 
 function storedCookie(
@@ -79,6 +119,7 @@ function apiResponse(body: unknown, status = 200): APIResponse {
   return {
     ok: () => status >= 200 && status < 300,
     status: () => status,
+    headers: () => ({}),
     json: async () => body,
   } as unknown as APIResponse;
 }
@@ -275,15 +316,7 @@ test("根目录没有 cookies.txt 时直接复用共享用户目录", async () =
 });
 
 test("浏览器使用通用代理，并为 useProxy=false 的站点配置绕过", () => {
-  const runtime: RuntimeConfig = {
-    proxyServer: "http://127.0.0.1:7890",
-    userDataDir: "user-data",
-    cookiesFile: "cookies.txt",
-    cookieStateFile: "user-data/.cookie-state.json",
-    headless: false,
-    keepBrowserOpen: true,
-    navigationTimeoutMs: 30_000,
-  };
+  const runtime = makeRuntime();
   const directSite = {
     ...makeSite("direct", "direct.example"),
     useProxy: false,
@@ -327,15 +360,7 @@ test("显式指定模式后默认运行全部启用站点，也支持按 id 选�
 
 test("运行模式由 --mode 参数决定，并拒绝无效或重复配置", () => {
   const site = makeSite("alpha", "alpha.example");
-  const runtime: RuntimeConfig = {
-    proxyServer: "http://127.0.0.1:7890",
-    userDataDir: "user-data",
-    cookiesFile: "cookies.txt",
-    cookieStateFile: "user-data/.cookie-state.json",
-    headless: false,
-    keepBrowserOpen: true,
-    navigationTimeoutMs: 30_000,
-  };
+  const runtime = makeRuntime();
 
   const automatic = selectSites([site], ["--mode", "auto"]);
   assert.equal(automatic.mode, "auto");
@@ -423,16 +448,9 @@ test("AT 预检成功后遇到 Turnstile 会停止提交且不混入 Cookie", as
   assert.ok(newApiAdapter.checkInWithAccessToken);
   const result = await newApiAdapter.checkInWithAccessToken(
     requestContext,
-    {
-      proxyServer: "http://127.0.0.1:7890",
-      userDataDir: "user-data",
-      cookiesFile: "cookies.txt",
-      cookieStateFile: "user-data/.cookie-state.json",
-      headless: true,
-      keepBrowserOpen: false,
-      navigationTimeoutMs: 30_000,
-    },
+    makeRuntime({ headless: true, keepBrowserOpen: false }),
     site,
+    makeRetry(),
   );
   assert.equal(result.status, "captcha-required");
   assert.equal(calls.some((call) => call.method === "POST"), false);
@@ -448,31 +466,28 @@ test("AT 登录校验失败会抛出可回退到 Cookie 的预检错误", async 
     ...makeSite("alpha", "alpha.example"),
     accessToken: "invalid-access-token",
   };
+  let authCalls = 0;
   const requestContext = {
-    get: async () =>
-      apiResponse({
+    get: async () => {
+      authCalls += 1;
+      return apiResponse({
         success: false,
         message: "Unauthorized, invalid access token",
-      }),
+      });
+    },
   } as unknown as APIRequestContext;
 
   assert.ok(newApiAdapter.checkInWithAccessToken);
   await assert.rejects(
     newApiAdapter.checkInWithAccessToken(
       requestContext,
-      {
-        proxyServer: "http://127.0.0.1:7890",
-        userDataDir: "user-data",
-        cookiesFile: "cookies.txt",
-        cookieStateFile: "user-data/.cookie-state.json",
-        headless: true,
-        keepBrowserOpen: false,
-        navigationTimeoutMs: 30_000,
-      },
+      makeRuntime({ headless: true, keepBrowserOpen: false }),
       site,
+      makeRetry(),
     ),
     AccessTokenPreflightError,
   );
+  assert.equal(authCalls, 1);
 });
 
 test("AT 预检后的业务失败不会伪装成可回退错误", async () => {
@@ -499,16 +514,9 @@ test("AT 预检后的业务失败不会伪装成可回退错误", async () => {
   await assert.rejects(
     newApiAdapter.checkInWithAccessToken(
       requestContext,
-      {
-        proxyServer: "http://127.0.0.1:7890",
-        userDataDir: "user-data",
-        cookiesFile: "cookies.txt",
-        cookieStateFile: "user-data/.cookie-state.json",
-        headless: true,
-        keepBrowserOpen: false,
-        navigationTimeoutMs: 30_000,
-      },
+      makeRuntime({ headless: true, keepBrowserOpen: false }),
       site,
+      makeRetry(),
     ),
     (error: unknown) => {
       assert.ok(error instanceof Error);
@@ -517,6 +525,281 @@ test("AT 预检后的业务失败不会伪装成可回退错误", async () => {
       return true;
     },
   );
+});
+
+
+test("通用重试执行器按 2 倍退避并在第三次成功", async () => {
+  const events: RetryEvent[] = [];
+  const retry = makeRetry(events);
+  let attempts = 0;
+  const result = await withRetry(
+    retry,
+    { operation: "测试读取", shouldRetry: () => true },
+    async () => {
+      attempts += 1;
+      if (attempts < 3) {
+        throw new Error("Timeout 30000ms exceeded");
+      }
+      return "ok";
+    },
+  );
+
+  assert.equal(result, "ok");
+  assert.equal(attempts, 3);
+  assert.deepEqual(
+    events
+      .filter((event) => event.type === "retry-scheduled")
+      .map((event) => event.delayMs),
+    [10, 20],
+  );
+  assert.equal(events.at(-1)?.type, "retry-succeeded");
+});
+
+test("剩余预算不足时不会发起下一次重试", async () => {
+  let attempts = 0;
+  let clockMs = 0;
+  const retry = createRetryContext({
+    maxAttempts: 3,
+    baseDelayMs: 100,
+    budgetMs: 50,
+    now: () => clockMs,
+    sleep: async (delayMs) => {
+      clockMs += delayMs;
+    },
+    random: () => 0.5,
+  });
+
+  await assert.rejects(
+    withRetry(
+      retry,
+      { operation: "预算测试", shouldRetry: () => true },
+      async () => {
+        attempts += 1;
+        throw new Error("Timeout 30000ms exceeded");
+      },
+    ),
+    RetryBudgetExceededError,
+  );
+  assert.equal(attempts, 1);
+});
+
+test("AT 状态 GET 超时后只重试失败的读取请求", async () => {
+  const site = {
+    ...makeSite("alpha", "alpha.example"),
+    accessToken: "valid-access-token",
+  };
+  const events: RetryEvent[] = [];
+  let selfCalls = 0;
+  let publicStatusCalls = 0;
+  let checkInStatusCalls = 0;
+  const requestContext = {
+    get: async (url: string) => {
+      if (url.endsWith("/api/user/self")) {
+        selfCalls += 1;
+        return apiResponse({ success: true, data: { id: 1 } });
+      }
+      if (url.endsWith("/api/status")) {
+        publicStatusCalls += 1;
+        if (publicStatusCalls === 1) {
+          throw new Error("apiRequestContext.get: Timeout 30000ms exceeded.");
+        }
+        return apiResponse({
+          success: true,
+          data: { checkin_enabled: true, turnstile_check: false },
+        });
+      }
+      checkInStatusCalls += 1;
+      return apiResponse({
+        success: true,
+        data: { stats: { checked_in_today: true, total_checkins: 9 } },
+      });
+    },
+  } as unknown as APIRequestContext;
+
+  assert.ok(newApiAdapter.checkInWithAccessToken);
+  const result = await newApiAdapter.checkInWithAccessToken(
+    requestContext,
+    makeRuntime({ headless: true, keepBrowserOpen: false }),
+    site,
+    makeRetry(events),
+  );
+
+  assert.equal(result.status, "already-checked-in");
+  assert.equal(selfCalls, 1);
+  assert.equal(publicStatusCalls, 2);
+  assert.equal(checkInStatusCalls, 1);
+  assert.ok(
+    events.some(
+      (event) =>
+        event.type === "retry-scheduled" &&
+        event.operation.includes("站点状态查询"),
+    ),
+  );
+});
+
+test("POST 超时后查询到已签到时不会重复提交", async () => {
+  const site = {
+    ...makeSite("alpha", "alpha.example"),
+    accessToken: "valid-access-token",
+  };
+  let checkInStatusCalls = 0;
+  let postCalls = 0;
+  const requestContext = {
+    get: async (url: string) => {
+      if (url.endsWith("/api/user/self")) {
+        return apiResponse({ success: true, data: { id: 1 } });
+      }
+      if (url.endsWith("/api/status")) {
+        return apiResponse({
+          success: true,
+          data: {
+            checkin_enabled: true,
+            turnstile_check: false,
+            quota_per_unit: 500_000,
+          },
+        });
+      }
+      checkInStatusCalls += 1;
+      return apiResponse({
+        success: true,
+        data: {
+          stats: {
+            checked_in_today: checkInStatusCalls >= 2,
+            total_checkins: 10,
+          },
+        },
+      });
+    },
+    post: async () => {
+      postCalls += 1;
+      throw new Error("apiRequestContext.post: Timeout 30000ms exceeded.");
+    },
+  } as unknown as APIRequestContext;
+
+  assert.ok(newApiAdapter.checkInWithAccessToken);
+  const result = await newApiAdapter.checkInWithAccessToken(
+    requestContext,
+    makeRuntime({ headless: true, keepBrowserOpen: false }),
+    site,
+    makeRetry(),
+  );
+
+  assert.equal(result.status, "checked-in");
+  assert.equal(result.rewardUsd, undefined);
+  assert.match(result.message, /状态查询确认成功/u);
+  assert.equal(postCalls, 1);
+});
+
+test("POST 结果不明且两次未确认时最多补发一次", async () => {
+  const site = {
+    ...makeSite("alpha", "alpha.example"),
+    accessToken: "valid-access-token",
+  };
+  const events: RetryEvent[] = [];
+  let postCalls = 0;
+  const requestContext = {
+    get: async (url: string) => {
+      if (url.endsWith("/api/user/self")) {
+        return apiResponse({ success: true, data: { id: 1 } });
+      }
+      if (url.endsWith("/api/status")) {
+        return apiResponse({
+          success: true,
+          data: {
+            checkin_enabled: true,
+            turnstile_check: false,
+            quota_per_unit: 500_000,
+          },
+        });
+      }
+      return apiResponse({
+        success: true,
+        data: { stats: { checked_in_today: false, total_checkins: 10 } },
+      });
+    },
+    post: async () => {
+      postCalls += 1;
+      if (postCalls === 1) {
+        throw new Error("apiRequestContext.post: ECONNRESET");
+      }
+      return apiResponse({
+        success: true,
+        data: { quota_awarded: 1_000_000, checkin_date: "2026-07-01" },
+      });
+    },
+  } as unknown as APIRequestContext;
+
+  assert.ok(newApiAdapter.checkInWithAccessToken);
+  const result = await newApiAdapter.checkInWithAccessToken(
+    requestContext,
+    makeRuntime({ headless: true, keepBrowserOpen: false }),
+    site,
+    makeRetry(events),
+  );
+
+  assert.equal(result.status, "checked-in");
+  assert.equal(result.rewardUsd, 2);
+  assert.equal(postCalls, 2);
+  assert.ok(
+    events.some(
+      (event) =>
+        event.type === "retry-scheduled" &&
+        event.operation.includes("签到提交") &&
+        event.nextAttempt === 2,
+    ),
+  );
+});
+
+test("第二次 POST 结果仍不明确时只确认状态且绝不第三次提交", async () => {
+  const site = {
+    ...makeSite("alpha", "alpha.example"),
+    accessToken: "valid-access-token",
+  };
+  let checkInStatusCalls = 0;
+  let postCalls = 0;
+  const requestContext = {
+    get: async (url: string) => {
+      if (url.endsWith("/api/user/self")) {
+        return apiResponse({ success: true, data: { id: 1 } });
+      }
+      if (url.endsWith("/api/status")) {
+        return apiResponse({
+          success: true,
+          data: {
+            checkin_enabled: true,
+            turnstile_check: false,
+            quota_per_unit: 500_000,
+          },
+        });
+      }
+      checkInStatusCalls += 1;
+      return apiResponse({
+        success: true,
+        data: {
+          stats: {
+            checked_in_today: checkInStatusCalls >= 4,
+            total_checkins: 10,
+          },
+        },
+      });
+    },
+    post: async () => {
+      postCalls += 1;
+      throw new Error("apiRequestContext.post: ECONNRESET");
+    },
+  } as unknown as APIRequestContext;
+
+  assert.ok(newApiAdapter.checkInWithAccessToken);
+  const result = await newApiAdapter.checkInWithAccessToken(
+    requestContext,
+    makeRuntime({ headless: true, keepBrowserOpen: false }),
+    site,
+    makeRetry(),
+  );
+
+  assert.equal(result.status, "checked-in");
+  assert.equal(postCalls, 2);
+  assert.equal(checkInStatusCalls, 4);
 });
 
 test("NewAPI 适配器与签到决策可由所有实例复用", () => {

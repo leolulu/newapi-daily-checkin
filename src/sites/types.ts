@@ -4,6 +4,7 @@ import type {
   Page,
 } from "playwright";
 import type { RuntimeConfig, SiteConfig } from "../config.js";
+import type { RetryContext } from "../retry.js";
 
 export type CheckInStatus =
   | "checked-in"
@@ -23,17 +24,20 @@ export interface SiteAdapter {
     context: BrowserContext,
     runtime: RuntimeConfig,
     site: SiteConfig,
+    retry: RetryContext,
   ): Promise<void>;
   checkIn(
     context: BrowserContext,
     page: Page,
     runtime: RuntimeConfig,
     site: SiteConfig,
+    retry: RetryContext,
   ): Promise<CheckInResult>;
   /** 认证预检阶段的失败必须抛出 AccessTokenPreflightError；预检后的错误保持原类型。 */
   checkInWithAccessToken?(
     requestContext: APIRequestContext,
     runtime: RuntimeConfig,
     site: SiteConfig,
+    retry: RetryContext,
   ): Promise<CheckInResult>;
 }

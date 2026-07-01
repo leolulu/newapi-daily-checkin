@@ -12,6 +12,12 @@ import {
   type CookieImportResult,
 } from "./cookie-loader.js";
 import type { SiteAdapter } from "./sites/index.js";
+import {
+  isRetryableNetworkError,
+  timeoutWithinRetryBudget,
+  withRetry,
+  type RetryContext,
+} from "./retry.js";
 
 export type PersistentLaunchOptions = NonNullable<
   Parameters<typeof chromium.launchPersistentContext>[1]
@@ -97,11 +103,28 @@ export async function openSitePage(
   runtime: RuntimeConfig,
   site: SiteConfig,
   adapter: SiteAdapter,
+  retry: RetryContext,
 ): Promise<Page> {
-  await adapter.prepareContext(context, runtime, site);
+  await adapter.prepareContext(context, runtime, site, retry);
   const page = await context.newPage();
   try {
-    await page.goto(site.baseUrl.toString(), { waitUntil: "domcontentloaded" });
+    await withRetry(
+      retry,
+      {
+        operation: `${site.name} 页面导航`,
+        shouldRetry: isRetryableNetworkError,
+      },
+      async () => {
+        await page.goto(site.baseUrl.toString(), {
+          waitUntil: "domcontentloaded",
+          timeout: timeoutWithinRetryBudget(
+            retry,
+            runtime.navigationTimeoutMs,
+            `${site.name} 页面导航`,
+          ),
+        });
+      },
+    );
     return page;
   } catch (error) {
     await page.close();
@@ -112,10 +135,28 @@ export async function openSitePage(
 export async function openSitePageForManualReview(
   context: BrowserContext,
   site: SiteConfig,
+  runtime: RuntimeConfig,
+  retry: RetryContext,
 ): Promise<Page> {
   const page = await context.newPage();
   try {
-    await page.goto(site.baseUrl.toString(), { waitUntil: "domcontentloaded" });
+    await withRetry(
+      retry,
+      {
+        operation: `${site.name} 人工验证页面导航`,
+        shouldRetry: isRetryableNetworkError,
+      },
+      async () => {
+        await page.goto(site.baseUrl.toString(), {
+          waitUntil: "domcontentloaded",
+          timeout: timeoutWithinRetryBudget(
+            retry,
+            runtime.navigationTimeoutMs,
+            `${site.name} 人工验证页面导航`,
+          ),
+        });
+      },
+    );
     return page;
   } catch (error) {
     await page.close();

@@ -158,6 +158,7 @@ userId ─────────────────→ 生成 New-Api-Use
 │  ├─ cookie-loader.ts       Cookie 自动识别、定向替换和导入记录
 │  ├─ logger.ts              每日运行日志、错误堆栈和汇总
 │  ├─ netscape-cookies.ts    Netscape Cookie 解析
+│  ├─ retry.ts               重试次数、退避、单站预算和事件
 │  ├─ index.ts               多站点顺序执行与错误隔离
 │  └─ sites/
 │     ├─ newapi.ts           标准 NewAPI 通用适配器
@@ -213,6 +214,9 @@ COOKIES_FILE=./cookies.txt
 SITES_FILE=./sites.json
 PROXY_SERVER=http://127.0.0.1:7890
 NAVIGATION_TIMEOUT_MS=30000
+RETRY_MAX_ATTEMPTS=3
+RETRY_BASE_DELAY_MS=2000
+RETRY_SITE_BUDGET_MS=120000
 ```
 
 | 配置 | 默认值 | 说明 |
@@ -222,8 +226,11 @@ NAVIGATION_TIMEOUT_MS=30000
 | `SITES_FILE` | `./sites.json` | 本机站点注册表 |
 | `PROXY_SERVER` | `http://127.0.0.1:7890` | 所有 `useProxy: true` 站点共用的统一代理 |
 | `NAVIGATION_TIMEOUT_MS` | `30000` | 页面导航超时，单位为毫秒 |
+| `RETRY_MAX_ATTEMPTS` | `3` | 单个可重试操作的总尝试次数，包含首次请求；设为 `1` 等于关闭重试 |
+| `RETRY_BASE_DELAY_MS` | `2000` | 第一次重试前等待时间；后续按约 2 倍退避并加入少量随机抖动 |
+| `RETRY_SITE_BUDGET_MS` | `120000` | 单个站点从认证到签到完成可使用的总时间预算，单位为毫秒 |
 
-`.env` 可省略；缺少时全部使用表中的默认值。相对路径统一基于项目根目录解析，不取决于启动命令的当前目录。`.env` 只保存相对稳定的路径、代理和超时配置。手动/自动运行模式不再通过 `.env` 控制，而是在每次启动时使用 `--mode` 明确指定。旧版本的 `HEADLESS` 和 `KEEP_BROWSER_OPEN` 已停用，即使旧 `.env` 中仍有这两行也不会生效，可以直接删除。
+`.env` 可省略；缺少时全部使用表中的默认值。相对路径统一基于项目根目录解析，不取决于启动命令的当前目录。`.env` 只保存相对稳定的路径、代理、超时和重试配置。手动/自动运行模式不再通过 `.env` 控制，而是在每次启动时使用 `--mode` 明确指定。旧版本的 `HEADLESS` 和 `KEEP_BROWSER_OPEN` 已停用，即使旧 `.env` 中仍有这两行也不会生效，可以直接删除。
 
 ## 添加一个标准 NewAPI 网站
 
@@ -318,6 +325,30 @@ Turnstile 是对“提交签到”这一步的人机验证，不等于 AT 失效
 - 如果站点重新生成 AT，直接替换该站点字段即可；
 - 如果临时没有 AT，可将字段改为空字符串，让该站直接使用 Cookie；
 - `sites.json` 已加入 `.gitignore`，但 AT 仍应按密码级凭据保管。
+
+## 网络重试与 POST 防重复
+
+重试发生在单个网络操作层，不会从头重跑整个站点。AT 预检、Cookie 登录校验、`GET /api/status`、签到状态 GET 和页面导航都可以独立重试；其中一个 GET 失败时，不会重复已经成功的另一个 GET。
+
+默认 `RETRY_MAX_ATTEMPTS=3` 表示首次请求加两次重试。使用默认基础等待时，失败后的等待大约是 `2 秒 → 4 秒`，实际会加入少量随机抖动。所有认证、请求、等待和结果确认共同受单站 `120000ms` 预算约束；预算不足以完成下一次重试时会立即停止，继续处理其他站点。
+
+自动重试的瞬时错误包括：
+
+- 请求超时、连接重置、连接拒绝、DNS 临时失败和响应中断；
+- 安全 GET 返回不完整 JSON；
+- HTTP `408`、`429`、`500`、`502`、`503`、`504`；
+- `429` 或其他响应提供 `Retry-After` 时，等待时间不会短于服务端要求。
+
+以下错误不会重试：AT/Cookie 无效、`userId` 不匹配、普通 `4xx`、Turnstile、签到功能关闭、配置错误和明确的业务失败。AT 预检遇到瞬时错误时先用完读取重试，仍失败才进入 Cookie 兜底；明确认证失败则直接兜底。
+
+`POST /api/user/checkin` 不会在超时后立即重发。程序会先查询今日签到状态：如果已经签到，就视为成功但把奖励标记为无法确认；如果连续两次仍未观察到签到记录，才最多补发一次 POST。补发结果再次不明确时只查询状态，不会进行第三次提交。
+
+重试过程会实时写入终端和当天日志，中间失败不计入汇总失败数。例如：
+
+```text
+[elysiver] 烁 站点状态查询失败；2014ms 后进行第 2/3 次尝试；原因=请求超时
+[elysiver] 烁 站点状态查询第 2/3 次尝试成功；单站累计耗时=34122ms
+```
 
 ## Cookie 自动识别与更新
 
@@ -482,6 +513,7 @@ logs/20260628.log
 - 本次选中的站点、脱敏后的共享用户目录、统一代理地址和直连站点；
 - `cookies.txt` 是否缺失、未变化或已导入，以及自动识别出的站点和替换数量；
 - 每个站点的实际网络方式、是否尝试 AT、AT 预检是否成功、Cookie 回退原因和最终认证方式；
+- 每次可重试操作的失败原因、等待时间、当前尝试次数，以及重试成功或预算耗尽；
 - 每个站点的名称和地址；走 Cookie 通道或手动打开验证页时，还会记录实际页面和标题；
 - 每个站点是签到成功、今日已签到、待人工验证还是失败；
 - 新签到获得的美元额度；今日已签到或未完成时，本次奖励记录为 `$0.00`；
@@ -507,14 +539,15 @@ logs/20260628.log
 
 通用适配器执行以下步骤：
 
-1. 如果配置了 AT，在隔离无 Cookie 上下文中使用 AT 与 `New-Api-User` 请求 `GET /api/user/self`；
-2. AT 预检失败时，改用 Cookie 与 `New-Api-User` 请求 `/api/user/self`，把用户对象写入对应 origin 的 `localStorage.user` 并打开 `baseUrl`；
+1. 如果配置了 AT，在隔离无 Cookie 上下文中使用 AT 与 `New-Api-User` 请求 `GET /api/user/self`；瞬时网络错误先按配置重试；
+2. AT 预检最终失败时，改用 Cookie 与 `New-Api-User` 请求 `/api/user/self`，把用户对象写入对应 origin 的 `localStorage.user` 并打开 `baseUrl`；Cookie 校验与页面导航同样只重试各自失败的操作；
 3. 请求 `GET /api/status`，读取签到开关、Turnstile 和额度单位；
-4. 请求 `GET /api/user/checkin?month=YYYY-MM`；
+4. 请求 `GET /api/user/checkin?month=YYYY-MM`；步骤 3、4 并发执行，任一请求失败只重试自身；
 5. 如果 `checked_in_today=true`，直接结束，不发送 POST；
 6. 如果启用 Turnstile，停止自动提交，不切换认证通道；
-7. 否则请求 `POST /api/user/checkin`；
-8. 将 `quota_awarded / quota_per_unit` 转换为美元并默认显示两位小数。
+7. 否则请求 `POST /api/user/checkin`；如果响应超时、中断或结果不完整，先用 GET 确认今日状态，连续两次未确认后最多补发一次 POST；
+8. 补发结果仍不明确时只继续确认状态，不发送第三次 POST；
+9. 将 `quota_awarded / quota_per_unit` 转换为美元并默认显示两位小数。
 
 例如：
 
@@ -540,6 +573,7 @@ quota_per_unit = 500000
 | `userId 必须是正整数` | 填写了用户名、空值、零或小数 | 使用个人设置页用户卡片显示的数字 ID |
 | `enabled 必须是布尔值` | 写成字符串 `"true"`、数字或 `null` | 使用不带引号的 JSON 布尔值 `true`/`false`；省略时默认启用 |
 | `NAVIGATION_TIMEOUT_MS 必须是正整数` | `.env` 中的超时为空以外的非正整数或非数字 | 改成毫秒正整数，例如 `30000` |
+| `RETRY_MAX_ATTEMPTS`、`RETRY_BASE_DELAY_MS` 或 `RETRY_SITE_BUDGET_MS 必须是正整数` | 重试配置为空以外的非正整数或非数字 | 改成正整数；可设 `RETRY_MAX_ATTEMPTS=1` 关闭自动重试，但其余两项仍需为正整数 |
 | `没有启用的站点` | 未指定 `--site`，同时所有站点的 `enabled` 都是 `false` | 启用需要自动运行的站点，或使用 `--site <id>` 显式运行一个停用站点 |
 | `重复站点 id` | 两个实例使用了同一个别名 | 修改其中一个 `id` |
 | `同一份 user-data 不支持同域名多账号` | 配置了相同 origin 的多个账号 | 使用不同 Chromium profile，或只保留一个账号 |
@@ -557,6 +591,10 @@ quota_per_unit = 500000
 | `登录状态校验失败`、`Unauthorized` | Cookie 失效、`userId` 错误，或二者属于不同账号 | 核对个人设置页 ID，覆盖根目录 `cookies.txt` 后重跑 |
 | 页面跳转到 `/login` | 浏览器会话无效，或前端没有恢复登录信息 | 优先检查 Cookie 与 `userId`；确认 `/api/user/self` 可用 |
 | 某站失败但其他站继续运行 | 设计行为：单站错误隔离 | 查看对应 `[site-id] 失败` 日志，单独运行该站排查 |
+| 日志显示“第 2/3 次尝试” | 请求遇到可恢复的超时、断连或瞬时 HTTP 状态 | 通常无需人工处理；后续若显示成功，该中间失败不计入汇总失败数 |
+| 日志显示重试次数已耗尽 | 同一操作在允许次数内始终失败 | 检查站点可达性、代理开关和服务状态；稳定后用 `--site <id>` 单独重跑，不要为了延长等待而盲目提高尝试次数 |
+| 日志显示单站重试预算不足或已耗尽 | 该站认证、请求、等待与结果确认的累计时间达到 `RETRY_SITE_BUDGET_MS` | 先排查代理或站点响应速度；确有长期慢响应时再适度提高预算，其他站点不会因此停止 |
+| POST 超时后显示“已通过状态确认签到成功” | 服务端可能已经收到 POST，只是响应没有完整返回 | 这是成功结果；奖励金额可能无法从原响应恢复，不要手动立即再次签到 |
 | `当前未启用签到功能` | 网站管理员关闭了签到 | 无法由客户端解决，等待站点重新开启 |
 | 提示 Turnstile | 网站启用了签到人机验证，与 AT/Cookie 是否有效无关 | 程序不会绕过验证码或用 Cookie 重试；需要人工完成或单独设计合规交互流程 |
 | `签到状态响应中缺少 stats` | 网站版本与标准 NewAPI 不兼容 | 检查实际响应，并为该网站增加专用适配器 |
@@ -627,5 +665,8 @@ pnpm run build
 - AT `/api/user/self` 预检成功与认证失败分类；
 - 通用代理、浏览器 hostname 绕过与直连 AT 请求上下文；
 - NewAPI 签到决策；
+- 瞬时 GET 失败的指数退避、成功恢复与单站预算限制；
+- AT 预检重试，以及明确认证失败不重试；
+- POST 响应不明确时先确认状态、最多补发一次且绝不第三次提交；
 - 按 `quota_per_unit` 换算美元；
 - 真实 Chromium 共用 profile 时，不同域名同名 `session` 可以共存。
