@@ -28,6 +28,7 @@ interface ApiEnvelope<T> {
 
 interface SiteUser {
   id: number;
+  quota?: number;
   [key: string]: unknown;
 }
 
@@ -250,25 +251,68 @@ async function getCheckInStatus(
   return envelope.data;
 }
 
+async function getAuthenticatedUser(
+  requestContext: APIRequestContext,
+  runtime: RuntimeConfig,
+  retry: RetryContext,
+  site: SiteConfig,
+  headers: Record<string, string>,
+  operation: string,
+  mismatchMessage: string,
+): Promise<SiteUser> {
+  const envelope = await getEnvelopeWithRetry<SiteUser>(
+    requestContext,
+    runtime,
+    retry,
+    site,
+    "/api/user/self",
+    operation,
+    headers,
+  );
+  const user = envelope.data;
+  if (!user || Number(user.id) !== site.userId) {
+    throw new Error(mismatchMessage);
+  }
+  return user;
+}
+
+function userQuota(user: SiteUser): number | undefined {
+  return typeof user.quota === "number" && Number.isFinite(user.quota)
+    ? user.quota
+    : undefined;
+}
+
+function quotaUsd(
+  rawQuota: number | undefined,
+  publicStatus: PublicStatus,
+): number | undefined {
+  const quotaPerUnit = publicStatus.quota_per_unit;
+  if (
+    rawQuota === undefined ||
+    quotaPerUnit === undefined ||
+    !Number.isFinite(quotaPerUnit) ||
+    quotaPerUnit <= 0
+  ) {
+    return undefined;
+  }
+  return rawQuota / quotaPerUnit;
+}
+
 async function prepareAuthenticatedContext(
   context: BrowserContext,
   runtime: RuntimeConfig,
   site: SiteConfig,
   retry: RetryContext,
 ): Promise<void> {
-  const envelope = await getEnvelopeWithRetry<SiteUser>(
+  const user = await getAuthenticatedUser(
     context.request,
     runtime,
     retry,
     site,
-    "/api/user/self",
-    `${site.name} Cookie 登录校验`,
     userHeaders(site),
+    `${site.name} Cookie 登录校验`,
+    `${site.name} 登录失效：Cookie 与 userId 不匹配。`,
   );
-  const user = envelope.data;
-  if (!user || Number(user.id) !== site.userId) {
-    throw new Error(`${site.name} 登录失效：Cookie 与 userId 不匹配。`);
-  }
 
   // NewAPI 前端从各自 origin 的 localStorage.user 生成 New-Api-User 请求头。
   await context.addInitScript(
@@ -295,12 +339,24 @@ async function checkIn(
     throw new Error(`${site.name} 登录失效，页面被重定向到 /login。`);
   }
 
+  const headers = userHeaders(site);
+  const user = await getAuthenticatedUser(
+    context.request,
+    runtime,
+    retry,
+    site,
+    headers,
+    `${site.name} Cookie 签到前额度查询`,
+    `${site.name} 登录失效：Cookie 与 userId 不匹配。`,
+  );
+
   return performCheckIn(
     context.request,
     runtime,
     retry,
     site,
-    userHeaders(site),
+    headers,
+    userQuota(user),
   );
 }
 
@@ -315,6 +371,7 @@ async function checkInWithAccessToken(
   retry: RetryContext,
 ): Promise<CheckInResult> {
   let headers: Record<string, string>;
+  let quotaBefore: number | undefined;
   try {
     headers = buildAccessTokenHeaders(site);
   } catch (error) {
@@ -322,19 +379,16 @@ async function checkInWithAccessToken(
   }
 
   try {
-    const envelope = await getEnvelopeWithRetry<SiteUser>(
+    const user = await getAuthenticatedUser(
       requestContext,
       runtime,
       retry,
       site,
-      "/api/user/self",
-      `${site.name} AT 预检`,
       headers,
+      `${site.name} AT 预检`,
+      "Access Token 与 userId 不匹配。",
     );
-    const user = envelope.data;
-    if (!user || Number(user.id) !== site.userId) {
-      throw new Error("Access Token 与 userId 不匹配。");
-    }
+    quotaBefore = userQuota(user);
   } catch (error) {
     throw new AccessTokenPreflightError(
       `${site.name} AT 预检失败：${errorMessage(error)}`,
@@ -342,7 +396,14 @@ async function checkInWithAccessToken(
     );
   }
 
-  return performCheckIn(requestContext, runtime, retry, site, headers);
+  return performCheckIn(
+    requestContext,
+    runtime,
+    retry,
+    site,
+    headers,
+    quotaBefore,
+  );
 }
 
 function successfulCheckInResult(
@@ -609,6 +670,7 @@ async function performCheckIn(
   retry: RetryContext,
   site: SiteConfig,
   headers: Record<string, string>,
+  quotaBefore: number | undefined,
 ): Promise<CheckInResult> {
   const month = new Date().toISOString().slice(0, 7);
   const [publicStatusEnvelope, checkInStatus] = await Promise.all([
@@ -642,18 +704,21 @@ async function performCheckIn(
   if (action === "already-checked-in") {
     return {
       status: "already-checked-in",
+      quotaBeforeUsd: quotaUsd(quotaBefore, publicStatus),
       message: `今日已签到，累计签到 ${checkInStatus.stats.total_checkins} 天。`,
     };
   }
   if (action === "captcha-required") {
     return {
       status: "captcha-required",
+      quotaBeforeUsd: quotaUsd(quotaBefore, publicStatus),
       message: "站点启用了 Turnstile，需要人工完成安全验证。",
     };
   }
 
+  let result: CheckInResult;
   try {
-    return await submitCheckInOnce(
+    result = await submitCheckInOnce(
       requestContext,
       runtime,
       retry,
@@ -665,7 +730,7 @@ async function performCheckIn(
     if (!(error instanceof AmbiguousCheckInError)) {
       throw error;
     }
-    return recoverAmbiguousCheckIn(
+    result = await recoverAmbiguousCheckIn(
       requestContext,
       runtime,
       retry,
@@ -676,6 +741,52 @@ async function performCheckIn(
       error,
     );
   }
+
+  const quotaBeforeUsd = quotaUsd(quotaBefore, publicStatus);
+  if (result.status !== "checked-in") {
+    return { ...result, quotaBeforeUsd };
+  }
+
+  let quotaAfter: number | undefined;
+  try {
+    const user = await getAuthenticatedUser(
+      requestContext,
+      runtime,
+      retry,
+      site,
+      headers,
+      `${site.name} 签到后额度查询`,
+      `${site.name} 签到后用户信息与 userId 不匹配。`,
+    );
+    quotaAfter = userQuota(user);
+    if (quotaAfter === undefined) {
+      emitRetryNotice(
+        retry,
+        "warn",
+        `${site.name} 签到成功，但签到后用户信息缺少有效 quota，无法生成完整额度对比。`,
+      );
+    }
+  } catch (error) {
+    emitRetryNotice(
+      retry,
+      "warn",
+      `${site.name} 签到成功，但签到后额度查询失败：${errorMessage(error)}`,
+    );
+  }
+
+  if (quotaBefore === undefined) {
+    emitRetryNotice(
+      retry,
+      "warn",
+      `${site.name} 签到前用户信息缺少有效 quota，无法生成完整额度对比。`,
+    );
+  }
+
+  return {
+    ...result,
+    quotaBeforeUsd,
+    quotaAfterUsd: quotaUsd(quotaAfter, publicStatus),
+  };
 }
 
 export const newApiAdapter: SiteAdapter = {

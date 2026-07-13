@@ -7,6 +7,8 @@ import {
   chromium,
   type APIRequestContext,
   type APIResponse,
+  type BrowserContext,
+  type Page,
 } from "playwright";
 import {
   buildIsolatedRequestContextOptions,
@@ -25,6 +27,8 @@ import {
   type CookieContext,
 } from "../src/cookie-loader.js";
 import {
+  describeCurrentQuota,
+  describeQuotaChange,
   formatLogDate,
   formatLogTimestamp,
   formatRunSummary,
@@ -461,6 +465,175 @@ test("AT 预检成功后遇到 Turnstile 会停止提交且不混入 Cookie", as
   assert.equal("Cookie" in (calls[0]?.headers ?? {}), false);
 });
 
+test("AT 签到复用预检额度并在成功后查询最新额度", async () => {
+  const site = {
+    ...makeSite("alpha", "alpha.example"),
+    accessToken: "valid-access-token",
+  };
+  let selfCalls = 0;
+  const requestContext = {
+    get: async (url: string) => {
+      if (url.endsWith("/api/user/self")) {
+        selfCalls += 1;
+        return apiResponse({
+          success: true,
+          data: { id: 1, quota: selfCalls === 1 ? 5_000_000 : 6_000_000 },
+        });
+      }
+      if (url.endsWith("/api/status")) {
+        return apiResponse({
+          success: true,
+          data: {
+            checkin_enabled: true,
+            turnstile_check: false,
+            quota_per_unit: 500_000,
+          },
+        });
+      }
+      return apiResponse({
+        success: true,
+        data: { stats: { checked_in_today: false, total_checkins: 8 } },
+      });
+    },
+    post: async () =>
+      apiResponse({
+        success: true,
+        data: { quota_awarded: 1_000_000, checkin_date: "2026-07-13" },
+      }),
+  } as unknown as APIRequestContext;
+
+  assert.ok(newApiAdapter.checkInWithAccessToken);
+  const result = await newApiAdapter.checkInWithAccessToken(
+    requestContext,
+    makeRuntime({ headless: true, keepBrowserOpen: false }),
+    site,
+    makeRetry(),
+  );
+
+  assert.equal(result.status, "checked-in");
+  assert.equal(result.quotaBeforeUsd, 10);
+  assert.equal(result.quotaAfterUsd, 12);
+  assert.equal(result.rewardUsd, 2);
+  assert.equal(selfCalls, 2);
+});
+
+test("AT 签到后额度查询失败不会改变签到成功结果", async () => {
+  const site = {
+    ...makeSite("alpha", "alpha.example"),
+    accessToken: "valid-access-token",
+  };
+  let selfCalls = 0;
+  const requestContext = {
+    get: async (url: string) => {
+      if (url.endsWith("/api/user/self")) {
+        selfCalls += 1;
+        return selfCalls === 1
+          ? apiResponse({ success: true, data: { id: 1, quota: 5_000_000 } })
+          : apiResponse({ success: false, message: "额度查询暂不可用" }, 400);
+      }
+      if (url.endsWith("/api/status")) {
+        return apiResponse({
+          success: true,
+          data: {
+            checkin_enabled: true,
+            turnstile_check: false,
+            quota_per_unit: 500_000,
+          },
+        });
+      }
+      return apiResponse({
+        success: true,
+        data: { stats: { checked_in_today: false, total_checkins: 8 } },
+      });
+    },
+    post: async () =>
+      apiResponse({
+        success: true,
+        data: { quota_awarded: 1_000_000, checkin_date: "2026-07-13" },
+      }),
+  } as unknown as APIRequestContext;
+
+  assert.ok(newApiAdapter.checkInWithAccessToken);
+  const result = await newApiAdapter.checkInWithAccessToken(
+    requestContext,
+    makeRuntime({ headless: true, keepBrowserOpen: false }),
+    site,
+    makeRetry(),
+  );
+
+  assert.equal(result.status, "checked-in");
+  assert.equal(result.quotaBeforeUsd, 10);
+  assert.equal(result.quotaAfterUsd, undefined);
+  assert.equal(result.rewardUsd, 2);
+  assert.equal(selfCalls, 2);
+});
+
+test("Cookie 兜底签到也会查询前后额度且不携带 AT", async () => {
+  const site = makeSite("alpha", "alpha.example");
+  let selfCalls = 0;
+  const selfHeaders: Array<Record<string, string> | undefined> = [];
+  const requestContext = {
+    get: async (
+      url: string,
+      options?: { headers?: Record<string, string> },
+    ) => {
+      if (url.endsWith("/api/user/self")) {
+        selfCalls += 1;
+        selfHeaders.push(options?.headers);
+        return apiResponse({
+          success: true,
+          data: { id: 1, quota: selfCalls === 1 ? 5_000_000 : 5_500_000 },
+        });
+      }
+      if (url.endsWith("/api/status")) {
+        return apiResponse({
+          success: true,
+          data: {
+            checkin_enabled: true,
+            turnstile_check: false,
+            quota_per_unit: 500_000,
+          },
+        });
+      }
+      return apiResponse({
+        success: true,
+        data: { stats: { checked_in_today: false, total_checkins: 8 } },
+      });
+    },
+    post: async () =>
+      apiResponse({
+        success: true,
+        data: { quota_awarded: 500_000, checkin_date: "2026-07-13" },
+      }),
+  } as unknown as APIRequestContext;
+  const context = { request: requestContext } as unknown as BrowserContext;
+  const page = {
+    url: () => site.baseUrl.toString(),
+  } as unknown as Page;
+
+  const result = await newApiAdapter.checkIn(
+    context,
+    page,
+    makeRuntime({ headless: true, keepBrowserOpen: false }),
+    site,
+    makeRetry(),
+  );
+
+  assert.equal(result.status, "checked-in");
+  assert.equal(result.quotaBeforeUsd, 10);
+  assert.equal(result.quotaAfterUsd, 11);
+  assert.equal(result.rewardUsd, 1);
+  assert.equal(selfCalls, 2);
+  assert.deepEqual(selfHeaders, [
+    { "New-Api-User": "1" },
+    { "New-Api-User": "1" },
+  ]);
+  assert.equal(
+    selfHeaders.some((headers) => "Authorization" in (headers ?? {})),
+    false,
+  );
+});
+
 test("AT 登录校验失败会抛出可回退到 Cookie 的预检错误", async () => {
   const site = {
     ...makeSite("alpha", "alpha.example"),
@@ -815,6 +988,34 @@ test("原始额度按各站点 quota_per_unit 换算为美元", () => {
   assert.equal(formatQuotaUsd(2_406_325, 500_000, 6), "$4.812650");
   assert.equal(formatQuotaUsd(100, 100), "$1.00");
   assert.throws(() => formatQuotaUsd(100, 0), /quota_per_unit/u);
+});
+
+test("额度日志展示签到前后快照、变化值和当前额度", () => {
+  assert.equal(
+    describeQuotaChange({
+      status: "checked-in",
+      message: "签到成功。",
+      quotaBeforeUsd: 10.2,
+      quotaAfterUsd: 11.6,
+    }),
+    "签到前额度=$10.20；签到后额度=$11.60；额度变化=+$1.40",
+  );
+  assert.equal(
+    describeQuotaChange({
+      status: "checked-in",
+      message: "签到成功。",
+      quotaBeforeUsd: 10.2,
+    }),
+    "签到前额度=$10.20；签到后额度=无法获取；额度变化=无法计算",
+  );
+  assert.equal(
+    describeCurrentQuota({
+      status: "already-checked-in",
+      message: "今日已签到。",
+      quotaBeforeUsd: 8.2,
+    }),
+    "当前额度=$8.20",
+  );
 });
 
 test("日志文件名和时间戳固定使用北京时间", () => {

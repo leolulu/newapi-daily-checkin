@@ -15,6 +15,8 @@ export interface CheckInResult {
   status: CheckInStatus;
   message: string;
   rewardUsd?: number;
+  quotaBeforeUsd?: number;
+  quotaAfterUsd?: number;
 }
 
 export interface SiteAdapter {

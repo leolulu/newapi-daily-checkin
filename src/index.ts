@@ -19,7 +19,12 @@ import {
   selectSites,
 } from "./config.js";
 import type { CookieImportResult } from "./cookie-loader.js";
-import { RunLogger, type RunSummary } from "./logger.js";
+import {
+  describeCurrentQuota,
+  describeQuotaChange,
+  RunLogger,
+  type RunSummary,
+} from "./logger.js";
 import { resolveSiteAdapter } from "./sites/index.js";
 import type { CheckInResult } from "./sites/types.js";
 import { createRetryContext } from "./retry.js";
@@ -299,14 +304,14 @@ async function runWithLogging(): Promise<void> {
               summary.totalRewardUsd += result.rewardUsd ?? 0;
               logger.info(
                 site.id,
-                `认证方式=${authDescription}；签到结果：成功；奖励=${result.rewardUsd === undefined ? "无法换算" : `$${result.rewardUsd.toFixed(2)}`}；${result.message}`,
+                `认证方式=${authDescription}；签到结果：成功；${describeQuotaChange(result)}；奖励=${result.rewardUsd === undefined ? "无法换算" : `$${result.rewardUsd.toFixed(2)}`}；${result.message}`,
               );
               break;
             case "already-checked-in":
               summary.alreadyCheckedIn += 1;
               logger.info(
                 site.id,
-                `认证方式=${authDescription}；签到结果：今日已签到；本次奖励=$0.00；${result.message}`,
+                `认证方式=${authDescription}；签到结果：今日已签到；${describeCurrentQuota(result)}；本次奖励=$0.00；${result.message}`,
               );
               break;
             case "captcha-required":
@@ -332,7 +337,7 @@ async function runWithLogging(): Promise<void> {
               }
               logger.info(
                 site.id,
-                `认证方式=${authDescription}；签到结果：待人工验证；本次奖励=$0.00；${result.message} Cookie 不能替代 Turnstile；${page ? "请在已打开的页面中人工处理" : `请运行 pnpm run start:manual -- --site ${site.id}`}。`,
+                `认证方式=${authDescription}；签到结果：待人工验证；${describeCurrentQuota(result)}；本次奖励=$0.00；${result.message} Cookie 不能替代 Turnstile；${page ? "请在已打开的页面中人工处理" : `请运行 pnpm run start:manual -- --site ${site.id}`}。`,
               );
               break;
           }

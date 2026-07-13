@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import type { CheckInResult } from "./sites/types.js";
 
 export const DEFAULT_LOG_TIME_ZONE = "Asia/Shanghai";
 
@@ -93,6 +94,28 @@ export function formatRunSummary(summary: RunSummary): string {
     `失败=${summary.failed}`,
     `本次奖励=$${summary.totalRewardUsd.toFixed(2)}`,
   ].join("，");
+}
+
+function formatUsd(value: number | undefined): string {
+  return value === undefined ? "无法获取" : `$${value.toFixed(2)}`;
+}
+
+export function describeQuotaChange(result: CheckInResult): string {
+  const before = formatUsd(result.quotaBeforeUsd);
+  const after = formatUsd(result.quotaAfterUsd);
+  const delta =
+    result.quotaBeforeUsd === undefined || result.quotaAfterUsd === undefined
+      ? undefined
+      : result.quotaAfterUsd - result.quotaBeforeUsd;
+  const change =
+    delta === undefined
+      ? "无法计算"
+      : `${delta >= 0 ? "+" : "-"}$${Math.abs(delta).toFixed(2)}`;
+  return `签到前额度=${before}；签到后额度=${after}；额度变化=${change}`;
+}
+
+export function describeCurrentQuota(result: CheckInResult): string {
+  return `当前额度=${formatUsd(result.quotaBeforeUsd)}`;
 }
 
 export class RunLogger {
